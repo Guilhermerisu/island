@@ -47,6 +47,8 @@ Item {
   property string searchUrl: ""
   // Google asked whether a person is searching: Verify shows its page to answer.
   property bool blocked: false
+  // The sources list under the answer, open or not; closed for each search.
+  property bool sourcesOpen: false
 
   // What the model is told, plus facts about this install so answers about
   // the desktop are concrete instead of guesses: where things are
@@ -123,7 +125,8 @@ Item {
     links = []
     searchUrl = ""
     blocked = false
-    // A new search starts fresh: at the top.
+    // A new search starts fresh: sources closed, at the top.
+    sourcesOpen = false
     scroller.contentY = 0
     if (!question || !provider) return
     busy = true
@@ -426,6 +429,7 @@ Item {
       contentHeight: shownHeight
       clip: true
       boundsBehavior: Flickable.StopAtBounds
+      NumberAnimation { id: revealSources; target: scroller; property: "contentY"; duration: 320; easing.type: Easing.OutCubic }
       // Scrolling, the same for every input: a touchpad (pixel deltas)
       // follows the fingers one to one, with no inertia of Qt's on top; a
       // mouse wheel steps ~3 lines a notch, gliding, its notches adding up.
@@ -440,6 +444,7 @@ Item {
       WheelHandler {
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
         onWheel: function(event) {
+          revealSources.stop()
           scroller.cancelFlick()
           if (event.pixelDelta.y !== 0) {
             wheelGlide.stop()
@@ -619,6 +624,14 @@ Item {
               }
             }
           }
+        }
+        SourcesFooter {
+          answer: answerView
+          width: blockList.width
+          onOpened: Qt.callLater(function() {
+            revealSources.to = Math.max(0, scroller.contentHeight - scroller.height)
+            revealSources.restart()
+          })
         }
       }
     }
