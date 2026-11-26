@@ -48,6 +48,15 @@ Item {
   property string searchUrl: ""
   // Google asked whether a person is searching: Verify shows its page to answer.
   property bool blocked: false
+  // Google needs an account for this (making images): Sign in opens its
+  // sign-in, for the island's profile; signed in, the search runs again.
+  property bool needsSignin: false
+  // Google making an image: its card, with Google's line ("Generating image
+  // with …") while it waits.
+  property bool generating: false
+  property string generatingLabel: ""
+  // An image shown large, over the answer (a file path), or "".
+  property string expandedImage: ""
   // The sources list under the answer, open or not; closed for each search.
   property bool sourcesOpen: false
 
@@ -98,7 +107,8 @@ Item {
       runner.running = false
     }
   }
-  Keys.onEscapePressed: host.view = "rest"
+  // Esc closes a large image first, then the answer.
+  Keys.onEscapePressed: { if (expandedImage) expandedImage = ""; else host.view = "rest" }
   // Google's answer keeps a search box on top: clicking it, "/", or typing
   // (its first letter, carried over) goes back to the launcher.
   Keys.onPressed: function(event) {
@@ -126,6 +136,10 @@ Item {
     links = []
     searchUrl = ""
     blocked = false
+    needsSignin = false
+    generating = false
+    generatingLabel = ""
+    expandedImage = ""
     // A new search starts fresh: sources closed, at the top, carousel at its start.
     sourcesOpen = false
     scroller.contentY = 0
@@ -206,6 +220,12 @@ Item {
   }
   function handleOverview(result) {
     if (result.url) searchUrl = result.url
+    if (result.state === "generating") {
+      generating = true
+      generatingLabel = result.label || ""
+      return
+    }
+    generating = false
     if (result.state === "ok") {
       text = plainText(result.blocks)
       blocks = result.blocks || []
@@ -215,6 +235,10 @@ Item {
       links = result.links || []
     } else if (result.state === "none") {
       text = "No AI Overview for this search."
+    } else if (result.state === "signin") {
+      // Google's own words, in the user's language; the island's if it has none.
+      text = result.message || "Creating images needs a Google account. Sign in once, and this runs again."
+      needsSignin = true
     } else if (result.state === "blocked") {
       text = "Google wants to check it's you. Verify once, and the search runs again."
       blocked = true
@@ -296,6 +320,25 @@ Item {
       }
     }
   }
+  Process {
+    id: signer
+    command: ["python3", answer.ask.overviewScript, "--signin", answer.question]
+    stdout: SplitParser {
+      onRead: function(line) {
+        var result
+        try { result = JSON.parse(line) } catch (e) { return }
+        if (result.state === "signed-in") answer.start(answer.question)
+      }
+    }
+  }
+  // Saves a picture (a file the search kept) to the Downloads folder, named
+  // by the time, with its type's extension.
+  function saveImage(file) {
+    helper.command = ["sh", "-c", 'd=$(xdg-user-dir DOWNLOAD 2>/dev/null); [ -n "$d" ] && [ "$d" != "$HOME" ] || d="$HOME/Downloads"; mkdir -p "$d"; '
+      + 'case $(file -b --mime-type "$1") in image/png) e=png;; image/webp) e=webp;; *) e=jpg;; esac; '
+      + 'cp "$1" "$d/google-image-$(date +%Y%m%d-%H%M%S).$e"', "sh", file]
+    helper.startDetached()
+  }
   function copy() { copyText(text) }
   function copyText(t) {
     helper.command = ["wl-copy", "--", t]
@@ -310,7 +353,7 @@ Item {
     host.view = "rest"
   }
 
-  readonly property bool thinking: busy && !text && !error
+  readonly property bool thinking: busy && !text && !error && !generating
   // A compact pill while it thinks, then wide enough for the answer. Google's
   // search keeps the island's resting height while it loads, only wider.
   readonly property bool searching: google && thinking
@@ -383,6 +426,60 @@ Item {
         hoverEnabled: true
         cursorShape: Qt.IBeamCursor
         onClicked: answer.searchAgain("")
+      }
+    }
+
+    // Google making an image: its line, and a card the image's shape with a
+    // glow drifting round its edges (as on Google's page).
+    Column {
+      visible: answer.google && answer.generating
+      Layout.fillWidth: true
+      spacing: 10
+      Text {
+        id: makingLine
+        text: answer.generatingLabel || "Generating image…"
+        color: answer.host.theme.secondary
+        font.family: answer.host.theme.textFontFamily
+        font.pixelSize: answer.host.theme.size.title3
+        SequentialAnimation on opacity {
+          running: answer.generating && answer.active
+          loops: Animation.Infinite
+          NumberAnimation { from: 1; to: 0.45; duration: 900; easing.type: Easing.InOutSine }
+          NumberAnimation { from: 0.45; to: 1; duration: 900; easing.type: Easing.InOutSine }
+        }
+      }
+      ClippingRectangle {
+        id: makingCard
+        width: parent.width
+        height: Math.round(width * 9 / 16)
+        radius: 16
+        color: answer.host.theme.fill("subtle")
+        // A soft colour wash circling behind a slightly smaller card, so only
+        // a glowing rim shows.
+        Rectangle {
+          id: wash
+          width: parent.width * 1.6
+          height: width
+          anchors.centerIn: parent
+          rotation: 0
+          gradient: Gradient {
+            GradientStop { position: 0.0; color: "transparent" }
+            GradientStop { position: 0.35; color: Qt.rgba(0.26, 0.52, 0.96, 0.55) }
+            GradientStop { position: 0.55; color: Qt.rgba(0.20, 0.66, 0.33, 0.55) }
+            GradientStop { position: 0.8; color: "transparent" }
+          }
+          NumberAnimation on rotation {
+            running: answer.generating && answer.active
+            from: 0; to: 360; duration: 4000; loops: Animation.Infinite
+          }
+        }
+        Rectangle {
+          anchors.fill: parent
+          anchors.margins: 3
+          radius: 14
+          color: answer.host.theme.background
+          opacity: 0.92
+        }
       }
     }
 
@@ -544,7 +641,7 @@ Item {
             // Text, headings, list items (numbered, nested), quotes and code:
             // one line of text, rich (bold, italics) when it has any.
             Item {
-              visible: block.kind !== "table" && block.kind !== "image" && block.kind !== "code" && block.kind !== "products" && block.kind !== "places" && block.kind !== "map"
+              visible: block.kind !== "table" && block.kind !== "image" && block.kind !== "code" && block.kind !== "products" && block.kind !== "places" && block.kind !== "map" && block.kind !== "generated"
               width: parent.width
               height: visible ? blockText.implicitHeight : 0
               // A quote's bar.
@@ -591,6 +688,7 @@ Item {
             PlaceCards { answer: answerView; block: parent; width: parent.width }
             MapBlock { answer: answerView; block: parent; width: parent.width }
             ProductShelf { answer: answerView; block: parent; width: parent.width }
+            GeneratedImage { answer: answerView; block: parent }
             // A picture inside the answer (a chart, a diagram), at the
             // column's width at most, with rounded corners.
             Item {
@@ -678,7 +776,7 @@ Item {
       visible: answer.google && !answer.busy && answer.searchUrl !== ""
       Layout.fillWidth: true
       Rectangle {
-        visible: answer.text !== ""
+        visible: answer.text !== "" && !answer.needsSignin && !answer.blocked
         scale: googleCopyMouse.pressed ? 0.95 : 1
         Behavior on scale { MotionAnimation { theme: answer.host.theme; pace: googleCopyMouse.pressed ? "press" : "standard" } }
         implicitWidth: googleCopyLabel.implicitWidth + 28
@@ -713,7 +811,8 @@ Item {
         Text {
           id: openLabel
           anchors.centerIn: parent
-          text: answer.blocked ? (verifier.running ? "Verifying…" : "Verify") : "Open in Google"
+          text: answer.blocked ? (verifier.running ? "Verifying…" : "Verify")
+            : answer.needsSignin ? (signer.running ? "Signing in…" : "Sign in to Google") : "Open in Google"
           color: answer.host.theme.text
           font.family: answer.host.theme.textFontFamily
           font.pixelSize: answer.host.theme.size.callout
@@ -724,7 +823,8 @@ Item {
           anchors.fill: parent
           hoverEnabled: true
           cursorShape: Qt.PointingHandCursor
-          onClicked: answer.blocked ? (verifier.running = true) : answer.openUrl(answer.searchUrl)
+          onClicked: answer.blocked ? (verifier.running = true)
+            : answer.needsSignin ? (signer.running = true) : answer.openUrl(answer.searchUrl)
         }
       }
     }
@@ -785,6 +885,57 @@ Item {
           hoverEnabled: true
           cursorShape: Qt.PointingHandCursor
           onClicked: answer.copy()
+        }
+      }
+    }
+  }
+
+  // An image shown large, over the answer: as big as fits, its download
+  // button, and a close button (or Esc, or a click outside it).
+  Rectangle {
+    visible: answer.expandedImage !== ""
+    anchors.fill: parent
+    anchors.margins: -answer.surfacePadding + 6
+    z: 50
+    radius: 24
+    color: Qt.rgba(0, 0, 0, 0.88)
+    MouseArea { anchors.fill: parent; onClicked: answer.expandedImage = "" }
+    Image {
+      id: large
+      anchors.fill: parent
+      anchors.margins: 18
+      source: answer.expandedImage ? "file://" + answer.expandedImage : ""
+      fillMode: Image.PreserveAspectFit
+      asynchronous: true
+      smooth: true
+      mipmap: true
+      MouseArea { anchors.centerIn: parent; width: large.paintedWidth; height: large.paintedHeight }
+    }
+    Row {
+      anchors.right: parent.right
+      anchors.top: parent.top
+      anchors.margins: 12
+      spacing: 8
+      DownloadButton { answer: answerView; file: answer.expandedImage }
+      Rectangle {
+        width: 34
+        height: 34
+        radius: 17
+        color: answer.host.theme.solid(closeMouse.containsMouse ? "stronger" : "raised")
+        Text {
+          anchors.centerIn: parent
+          text: "󰅖"
+          color: answer.host.theme.text
+          font.family: answer.host.theme.fontFamily
+          font.pixelSize: answer.host.theme.px(17)
+        }
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+        MouseArea {
+          id: closeMouse
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onClicked: answer.expandedImage = ""
         }
       }
     }

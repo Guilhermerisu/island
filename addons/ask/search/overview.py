@@ -9,8 +9,16 @@ the same search is one click away in the user's own browser, at "url".
   overview.py [--light|--dark] "question"
       prints the result as one line of JSON:
       {state, blocks, sources, links, photos, url}
+      While Google makes an image, a line {"state": "generating", "label"}
+      comes first.
       state: "ok", "none" (no AI answer for this search), "blocked" (Google
-      asked for a captcha), "missing" (WebKitGTK isn't installed), "error"
+      asked for a captcha), "signin" (this needs a Google account, as making
+      images does: Google's words in "message"), "missing" (WebKitGTK isn't
+      installed), "error"
+  overview.py --signin "question"
+      Google's sign-in, in a window, for the island's profile (searches stay
+      signed out until someone signs in here); prints {"state": "signed-in"}
+      once back on the search
   overview.py --verify "question"
       shows Google's check in a window for the user to answer, and prints
       {"state": "verified"} once it lets the search through
@@ -34,6 +42,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TIMEOUT = 30
+TIMEOUT_MAKING = 120
 T0 = time.time()
 BROWSER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
 
@@ -49,6 +58,7 @@ CACHE_ENTRIES = 20
 CACHE_TTL = 15 * 60
 PICTURE_MAX = 900 << 10
 ICON_MAX = 64 << 10
+MADE_MAX = 2560 << 10                # an image Google made, at full size
 PHOTOS = 10
 
 
@@ -187,7 +197,11 @@ def save_answer(query, result, light):
     blocks = []
     for block in result.get("blocks", []):
         kind = block.get("kind")
-        if kind in ("map", "image"):
+        if kind == "generated":
+            block["src"] = picture(block.get("src"), MADE_MAX)
+            if not block["src"]:
+                continue
+        elif kind in ("map", "image"):
             block["src"] = picture(block.get("src"))
             if not block["src"]:
                 continue
@@ -273,6 +287,37 @@ def webkit_context(WebKit2):
     return context
 
 
+def to_empty_workspace(GLib):
+    """Once this process's window is up, move it to the first empty
+    workspace (counting up from 1) and go there with it, as links do."""
+    import subprocess
+
+    def hypr(*args):
+        try:
+            return subprocess.run(["hyprctl", *args], capture_output=True, text=True, timeout=3).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+    tries = [0]
+
+    def look():
+        tries[0] += 1
+        try:
+            clients = json.loads(hypr("clients", "-j") or "[]")
+            spaces = json.loads(hypr("workspaces", "-j") or "[]")
+        except ValueError:
+            return tries[0] < 40
+        mine = [c for c in clients if c.get("pid") == os.getpid()]
+        if not mine:
+            return tries[0] < 40                     # not up yet: look again
+        # In use: a workspace with windows besides this one.
+        here = mine[0]["workspace"]["id"]
+        used = {w["id"] for w in spaces if w.get("id", 0) > 0 and w.get("windows", 0) - (1 if w["id"] == here else 0) > 0}
+        empty = next(i for i in range(1, 1000) if i not in used)
+        hypr("dispatch", 'hl.dsp.window.move({ workspace = "%d", follow = true, window = "address:%s" })' % (empty, mine[0]["address"]))
+        return False
+    GLib.timeout_add(100, look)
+
+
 def verify(query):
     """Google's "is this a person?" check, in a window of the island's own web
     view, for the user to answer. It closes once Google lets the search
@@ -280,7 +325,7 @@ def verify(query):
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("WebKit2", "4.1")
-    from gi.repository import Gtk, WebKit2
+    from gi.repository import GLib, Gtk, WebKit2
 
     view = WebKit2.WebView.new_with_context(webkit_context(WebKit2))
     window = Gtk.Window(title="Island — Google verification")
@@ -300,8 +345,42 @@ def verify(query):
     view.connect("load-changed", on_load)
     view.load_uri(search_url(query or "google", ai=True))
     window.show_all()
+    to_empty_workspace(GLib)
     Gtk.main()
     emit({"state": "verified" if seen["passed"] else "closed"})
+    return 0
+
+
+def sign_in(query):
+    """Google's sign-in page in a window of the island's own web view, for
+    the user to sign in to their account (once: the profile keeps it). It
+    closes once Google is back on the search."""
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("WebKit2", "4.1")
+    from gi.repository import GLib, Gtk, WebKit2
+
+    view = WebKit2.WebView.new_with_context(webkit_context(WebKit2))
+    window = Gtk.Window(title="Island — Sign in to Google")
+    window.set_default_size(480, 720)
+    window.add(view)
+    window.connect("destroy", Gtk.main_quit)
+    seen = {"signing": False, "done": False}
+
+    def on_load(view_, event):
+        host = urllib.parse.urlparse(view_.get_uri() or "").hostname or ""
+        if host.startswith("accounts.google."):
+            seen["signing"] = True
+        elif event == WebKit2.LoadEvent.FINISHED and seen["signing"] and host.startswith("www.google.") and not seen["done"]:
+            seen["done"] = True
+            window.destroy()
+
+    view.connect("load-changed", on_load)
+    view.load_uri("https://accounts.google.com/ServiceLogin?" + urllib.parse.urlencode({"continue": search_url(query or "google", ai=True)}))
+    window.show_all()
+    to_empty_workspace(GLib)
+    Gtk.main()
+    emit({"state": "signed-in" if seen["done"] else "closed"})
     return 0
 
 
@@ -309,6 +388,8 @@ def main(argv):
     args = argv[1:]
     if args[:1] == ["--verify"]:
         return verify(" ".join(args[1:]).strip())
+    if args[:1] == ["--signin"]:
+        return sign_in(" ".join(args[1:]).strip())
     # The island's look, so pages (and Google's code colours) match it.
     light = args[:1] == ["--light"]
     if args[:1] in (["--light"], ["--dark"]):
@@ -353,7 +434,7 @@ def main(argv):
     window.add(view)
     window.show_all()
 
-    poll = {"shape": None, "still": 0, "waited": 0, "started": False, "last": None, "final": None}
+    poll = {"shape": None, "still": 0, "waited": 0, "started": False, "last": None, "final": None, "making": False}
 
     # Settles the search once: the first outcome wins and the loop ends;
     # saving and printing come after it, never inside a poll's callback.
@@ -371,7 +452,15 @@ def main(argv):
         except (GLib.Error, ValueError):
             return
         poll["last"] = result
-        if result.get("state") == "blocked":
+        # An image being made: the island shows that while it waits.
+        if result.get("generating") and not poll["making"]:
+            poll["making"] = True
+            mark("making an image")
+            emit({"state": "generating", "label": result["generating"] if result["generating"] != "…" else "", "url": url})
+        if result.get("generating"):
+            poll["still"] = 0
+            return
+        if result.get("state") in ("blocked", "signin"):
             finish(result)
         elif result.get("state") == "ok":
             if poll["shape"] is None:
@@ -413,11 +502,15 @@ def main(argv):
     view.connect("load-changed", on_load)
     view.connect("load-failed", on_fail)
     view.load_uri(search_url(query, ai=True))
-    GLib.timeout_add_seconds(TIMEOUT, lambda: finish(poll["last"]))
+    def time_up():
+        if poll["making"] and time.time() - T0 < TIMEOUT_MAKING:
+            return True                          # making an image: keep waiting
+        return finish(poll["last"])
+    GLib.timeout_add_seconds(TIMEOUT, time_up)
     Gtk.main()
 
     result = poll["final"] or poll["last"] or {"state": "none"}
-    for key in ("loaded", "length", "done"):
+    for key in ("loaded", "length", "done", "generating"):
         result.pop(key, None)
     result["url"] = url
     if result.get("state") == "ok":

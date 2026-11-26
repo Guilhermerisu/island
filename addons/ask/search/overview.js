@@ -14,6 +14,7 @@
 //   blocks: [{ kind, text, rich?, cites: [{ name, href, icon }] , … }]
 //     kind text | heading | item (level?, marker?) | quote | code (lang, rich)
 //        | math (a formula on its own: text, rich)
+//        | generated (an image Google made: src, width, height)
 //        | table (rows, header) | image (src) | map (src, legend)
 //        | products (items: title, price, store, img, href, note?)
 //        | places (items: name, rating, reviews, category, info, note, img,
@@ -41,6 +42,21 @@
   // The answer (the last "aimc" box), widened to take in its source cards.
   const answerRoot = [...document.querySelectorAll('[data-subtree~="aimc"]')].pop();
   if (!answerRoot || answerRoot.innerText.trim().length <= 40) return none();
+  // Google asking to sign in for this (making images needs an account): its
+  // own words, for the island to show with a sign-in button.
+  // (Its button has no link; it carries the label of the page's own sign-in
+  // link, whatever the language.)
+  const pageSignin = document.querySelector('a[href*="accounts.google.com/ServiceLogin"]');
+  const label = pageSignin ? (pageSignin.getAttribute("aria-label") || pageSignin.innerText).trim() : "";
+  const signin = label && [...answerRoot.querySelectorAll("a, button, [role=button]")]
+    .find(b => (b.getAttribute("aria-label") || b.innerText || "").trim() === label);
+  if (signin && answerRoot.innerText.length < 400) {
+    // Its words: not the link's label, nor the "Answer for …" heading (marked
+    // data-ignore-copy); the last line says why.
+    const skip = new Set([signin.innerText.trim(), ...[...answerRoot.querySelectorAll("[data-ignore-copy]")].flatMap(lines)]);
+    const say = lines(answerRoot).filter(l => !skip.has(l));
+    return JSON.stringify({ state: "signin", loaded: true, message: say[say.length - 1] || "" });
+  }
   let panel = answerRoot;
   for (let i = 0; i < 8 && panel.parentElement && !panel.querySelector("[data-src-id]"); i++) panel = panel.parentElement;
   if (!panel.querySelector("[data-src-id]")) panel = answerRoot;
@@ -408,6 +424,13 @@
         return;
       }
     }
+    // An image Google made for the request: its box (id "aim-img-…"), with
+    // the picture at full size embedded in the page.
+    if (/^aim-img-/.test(n.id || "")) {
+      const pic = [...n.querySelectorAll("img")].find(i => i.naturalWidth > 0 && i.checkVisibility());
+      if (pic) push({ kind: "generated", src: img(pic), width: pic.naturalWidth, height: pic.naturalHeight });
+      return;
+    }
     // A picture in the answer (a chart, a diagram): not the carousel's, a
     // source's or a chip's.
     if (n.tagName === "IMG") {
@@ -508,7 +531,7 @@
   // The map's credits, and Google's "AI can make mistakes" notes (they carry
   // a link, which would read as a source further down).
   const CREDITS = /^(Map data|Dados do mapa|Datos del mapa|Kartendaten).*©|^©\s?\d{4}|^(Terms|Termos|Términos)$/i;
-  const DISCLAIMER = /^((A|As respostas da) IA (pode|podem) (cometer|conter) erros|AI (responses )?(may|can) (include|contain|make) mistakes|(La IA|Las respuestas de (la )?IA) (puede|pueden) (cometer|contener) errores)/i;
+  const DISCLAIMER = /^(As imagens geradas (com|por) IA|AI-generated images|Las imágenes generadas (con|por) IA|(A|As respostas da) IA (pode|podem) (cometer|conter) erros|AI (responses )?(may|can) (include|contain|make) mistakes|(La IA|Las respuestas de (la )?IA) (puede|pueden) (cometer|contener) errores)/i;
   for (let k = blocks.length - 1; k >= 0; k--) if (isText(blocks[k]) && (CREDITS.test(blocks[k].text) || DISCLAIMER.test(blocks[k].text))) blocks.splice(k, 1);
   // Trailing UI words ("Ask about", "+5", "Show more").
   while (isText(blocks[blocks.length - 1]) && blocks[blocks.length - 1].text.length < 30 && !/[.!?:)]$/.test(blocks[blocks.length - 1].text)) blocks.pop();
@@ -540,11 +563,16 @@
   // chip's, product's, place's or the map's, which show on their own.
   let pictures = [...panel.querySelectorAll("[data-im] img")];
   if (!pictures.length) pictures = [...panel.querySelectorAll("img")]
-    .filter(i => !i.closest('[data-src-id], [data-ignore-copy], a[aria-label], a[data-pid], [data-artifact-type="map"]')
+    .filter(i => !i.closest('[data-src-id], [data-ignore-copy], a[aria-label], a[data-pid], [data-artifact-type="map"], [id^="aim-img-"]')
       && ![...placeCards.keys()].some(card => card.contains(i)));
   const images = [...new Set(pictures.filter(i => size(i) >= 120).map(img).filter(Boolean))].slice(0, 10);
 
+  // An image being made: its box without a picture yet, or Google's
+  // "Generating image…" line.
+  const making = [...panel.querySelectorAll('[id^="aim-img-"]')].some(box => ![...box.querySelectorAll("img")].some(i => i.naturalWidth > 0));
+  const makingLine = [...panel.querySelectorAll("*")].find(e => !e.children.length && /^(Gerando|Criando|Generating|Creating|Generando|Creando) imag/i.test(e.textContent.trim()));
   return JSON.stringify({
+    generating: making || !!makingLine ? (makingLine ? makingLine.textContent.trim() : "…") : "",
     state: answer.length ? "ok" : "none",
     loaded: document.readyState === "complete",
     // Google adds the answer's feedback buttons only once it's written.
