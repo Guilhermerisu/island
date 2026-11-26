@@ -301,10 +301,12 @@ Item {
     helper.command = ["wl-copy", "--", t]
     helper.startDetached()
   }
-  // In the user's own default browser.
+  // In the user's own default browser: the window already open, or the first
+  // empty workspace (see search/open.py).
   function openUrl(url) {
     if (!url) return
-    Qt.openUrlExternally(url)
+    helper.command = ["python3", ask.openScript, url]
+    helper.startDetached()
     host.view = "rest"
   }
 

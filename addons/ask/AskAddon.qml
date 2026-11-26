@@ -24,6 +24,8 @@ Addon {
   readonly property var provider: providers[addon.option("with")] || providers.google
   // Reads a search's AI Overview off Google in a hidden web view.
   readonly property string overviewScript: String(Qt.resolvedUrl("search/overview.py")).replace(/^file:\/\//, "")
+  // Opens a link in the default browser: its open window, or the first empty workspace.
+  readonly property string openScript: String(Qt.resolvedUrl("search/open.py")).replace(/^file:\/\//, "")
   readonly property string geminiModel: addon.option("geminiModel") || "gemini-3.8-flash-low"
   readonly property string claudeModel: addon.option("claudeModel") || "haiku"
   readonly property string codexModel: addon.option("codexModel") || "gpt-5.6-terra"
