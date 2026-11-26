@@ -1,0 +1,435 @@
+"""Google's AI answer for a search (AI Mode), read off the page in a hidden web view.
+
+The answer only exists on the rendered page (Google builds it with
+JavaScript), so the search is loaded in WebKitGTK, the web engine Omarchy
+already ships (Aether uses it), drawn offscreen: no window ever opens, and no
+browser is driven by automation. overview.js reads the answer off the page;
+the same search is one click away in the user's own browser, at "url".
+
+  overview.py [--light|--dark] "question"
+      prints the result as one line of JSON:
+      {state, blocks, sources, links, photos, url}
+      state: "ok", "none" (no AI answer for this search), "blocked" (Google
+      asked for a captcha), "missing" (WebKitGTK isn't installed), "error"
+  overview.py --verify "question"
+      shows Google's check in a window for the user to answer, and prints
+      {"state": "verified"} once it lets the search through
+
+ISLAND_SEARCH_DEBUG=1 prints timings to stderr.
+"""
+
+import base64
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import sys
+import time
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TIMEOUT = 30
+T0 = time.time()
+BROWSER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
+
+# Answers and their pictures are kept for a while in a folder in RAM
+# ($XDG_RUNTIME_DIR, a tmpfs gone at logout), so asking again shows them at
+# once without searching Google again. Hard limits: room is made *before* an
+# answer is written, and an answer never takes more than ENTRY_MAX, so the
+# folder never holds more than CACHE_MAX.
+CACHE = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "island-search")
+CACHE_MAX = 10 << 20
+ENTRY_MAX = 3 << 20
+CACHE_ENTRIES = 20
+CACHE_TTL = 15 * 60
+PICTURE_MAX = 900 << 10
+ICON_MAX = 64 << 10
+PHOTOS = 10
+
+
+def mark(what):
+    if os.environ.get("ISLAND_SEARCH_DEBUG"):
+        print("[time] %5.2fs %s" % (time.time() - T0, what), file=sys.stderr, flush=True)
+
+
+def emit(result):
+    print(json.dumps(result, ensure_ascii=False), flush=True)
+
+
+def search_url(query, ai=False):
+    params = {"q": query, "udm": "50"} if ai else {"q": query}
+    return "https://www.google.com/search?" + urllib.parse.urlencode(params)
+
+
+# --- The cache ---------------------------------------------------------------
+
+def cache_key(query, light=False):
+    """One answer per question and look (light or dark: code colours differ)."""
+    normal = " ".join(query.lower().split()).rstrip("?!. ") + (" light" if light else "")
+    return hashlib.sha1(normal.encode()).hexdigest()[:16]
+
+
+def folder_size(path):
+    total = 0
+    for root, _, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(root, name))
+            except OSError:
+                pass
+    return total
+
+
+def prune_cache(room):
+    """Drop expired answers, then the oldest, until at most CACHE_ENTRIES - 1
+    remain and `room` more bytes fit under CACHE_MAX."""
+    entries = []
+    for name in os.listdir(CACHE):
+        path = os.path.join(CACHE, name)
+        if not os.path.isdir(path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            continue
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            continue
+        if time.time() - mtime > CACHE_TTL:
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            entries.append((mtime, path, folder_size(path)))
+    entries.sort()
+    total = sum(size for _, _, size in entries)
+    while entries and (len(entries) >= CACHE_ENTRIES or total + room > CACHE_MAX):
+        _, path, size = entries.pop(0)
+        shutil.rmtree(path, ignore_errors=True)
+        total -= size
+
+
+def cached(query, light):
+    path = os.path.join(CACHE, cache_key(query, light), "answer.json")
+    try:
+        if time.time() - os.path.getmtime(path) <= CACHE_TTL:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def fetch(src, limit):
+    """A picture's bytes (a data: URI or https), or None: too small (a 1x1
+    placeholder, under 60 bytes), over `limit`, or not there in time."""
+    if not src:
+        return None
+    try:
+        if src.startswith("data:image/"):
+            data = base64.b64decode(src.split(",", 1)[1])
+        elif src.startswith("https://"):
+            # Google's favicon service serves any size: 64px, sharp on the island.
+            if "/faviconV2?" in src:
+                src = re.sub(r"([?&])size=\d+", r"\1size=64", src) if re.search(r"[?&]size=\d+", src) else src + "&size=64"
+            req = urllib.request.Request(src, headers={"User-Agent": BROWSER_AGENT})
+            with urllib.request.urlopen(req, timeout=4) as r:
+                data = r.read(limit + 1)
+        else:
+            return None
+    except (OSError, ValueError):
+        return None
+    return data if 60 <= len(data) <= limit else None
+
+
+def site_domain(source):
+    """A source's domain, when the extraction has it (its link, or a name
+    that is one), else ""."""
+    for u in (source.get("link"), source.get("site")):
+        host = urllib.parse.urlparse(u if "://" in (u or "") else "https://" + (u or "")).hostname or ""
+        if "." in host and " " not in host and "google." not in host:
+            return host[4:] if host.startswith("www.") else host
+    return ""
+
+
+def save_answer(query, result, light):
+    """Save the answer's pictures (into result, as file paths) and the answer."""
+    entry = os.path.join(CACHE, cache_key(query, light))
+    shutil.rmtree(entry, ignore_errors=True)
+    prune_cache(room=ENTRY_MAX)
+    os.makedirs(entry, mode=0o700, exist_ok=True)
+    used = [0]
+
+    def keep(src, data):
+        """Write a picture into the answer's folder, if it fits under
+        ENTRY_MAX (64K kept for answer.json); its path, or ""."""
+        if not data or used[0] + len(data) > ENTRY_MAX - (64 << 10):
+            return ""
+        name = os.path.join(entry, hashlib.sha1(src.encode()).hexdigest()[:16])
+        if not os.path.exists(name):
+            with open(name, "wb") as f:
+                f.write(data)
+            used[0] += len(data)
+        return name
+
+    def picture(src, limit=PICTURE_MAX):
+        return keep(src or "", fetch(src, limit))
+
+    # The carousel's photos, as the page embeds them.
+    result["photos"] = [p for p in (picture(src) for src in result.pop("images", [])[:PHOTOS]) if p]
+
+    # Pictures in the blocks: a map's or a picture's block without its picture
+    # is dropped.
+    blocks = []
+    for block in result.get("blocks", []):
+        kind = block.get("kind")
+        if kind in ("map", "image"):
+            block["src"] = picture(block.get("src"))
+            if not block["src"]:
+                continue
+        elif kind == "places":
+            for place in block.get("items", []):
+                place["img"] = picture(place.get("img"))
+                photos = []
+                for photo in place.get("photos") or []:
+                    photo["src"] = picture(photo.get("src"))
+                    if photo["src"]:
+                        photos.append(photo)
+                place["photos"] = photos
+        elif kind == "products":
+            for item in block.get("items", []):
+                item["img"] = picture(item.get("img"))
+                item.pop("pid", None)
+        for cite in block.get("cites") or []:
+            cite["icon"] = picture(cite.get("icon"), ICON_MAX)
+        blocks.append(block)
+    result["blocks"] = blocks
+
+    for card in result.get("links", []):
+        card["icon"] = picture(card.get("icon"), ICON_MAX)
+
+    # Source icons: the page embeds some at 24px only, so a source whose
+    # domain is known gets its site's icon at 64px from Google's favicon
+    # service (side by side); the page's own otherwise.
+    sources = result.get("sources", [])
+
+    def sharp_icon(source):
+        domain = site_domain(source)
+        if not domain:
+            return None
+        url = "https://www.google.com/s2/favicons?domain=%s&sz=64" % urllib.parse.quote(domain)
+        data = fetch(url, ICON_MAX)
+        return (url, data) if data else None
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        sharp = list(pool.map(sharp_icon, sources))
+    for source, found in zip(sources, sharp):
+        source["icon"] = keep(*found) if found else picture(source.get("icon"), ICON_MAX)
+        source.pop("thumb", None)
+
+    text = json.dumps(result, ensure_ascii=False)
+    if len(text.encode()) <= 64 << 10:
+        with open(os.path.join(entry, "answer.json"), "w", encoding="utf-8") as f:
+            f.write(text)
+
+
+# --- The search ----------------------------------------------------------------
+
+def only_search():
+    """One search at a time: a new one stops the one still running (another
+    monitor's island, or one left behind), then holds a lock until it ends."""
+    os.makedirs(CACHE, mode=0o700, exist_ok=True)
+    pid_file = os.path.join(os.path.dirname(CACHE), "island-search.pid")
+    try:
+        with open(pid_file) as f:
+            old = int(f.read().strip() or 0)
+        with open("/proc/%d/cmdline" % old, "rb") as f:
+            if old != os.getpid() and b"overview.py" in f.read():
+                os.kill(old, signal.SIGTERM)
+    except (OSError, ValueError):
+        pass
+    lock = open(pid_file + ".lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    with open(pid_file, "w") as f:
+        f.write(str(os.getpid()))
+    return lock
+
+
+def webkit_context(WebKit2):
+    """A profile of the island's own that keeps its cookies between searches,
+    like any browser coming back to a site (a brand-new visitor every time
+    stands out), and keeps the pass Google gives once its check is answered.
+    No page cache: nothing grows on disk."""
+    profile = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "island", "search-webkit")
+    os.makedirs(profile, mode=0o700, exist_ok=True)
+    data = WebKit2.WebsiteDataManager(base_data_directory=profile, base_cache_directory=os.path.join(profile, "cache"))
+    data.get_cookie_manager().set_persistent_storage(os.path.join(profile, "cookies.sqlite"), WebKit2.CookiePersistentStorage.SQLITE)
+    context = WebKit2.WebContext(website_data_manager=data)
+    context.set_cache_model(WebKit2.CacheModel.DOCUMENT_VIEWER)
+    return context
+
+
+def verify(query):
+    """Google's "is this a person?" check, in a window of the island's own web
+    view, for the user to answer. It closes once Google lets the search
+    through (after asking); the pass stays in the profile."""
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("WebKit2", "4.1")
+    from gi.repository import Gtk, WebKit2
+
+    view = WebKit2.WebView.new_with_context(webkit_context(WebKit2))
+    window = Gtk.Window(title="Island — Google verification")
+    window.set_default_size(480, 680)
+    window.add(view)
+    window.connect("destroy", Gtk.main_quit)
+    seen = {"asked": False, "passed": False}
+
+    def on_load(view_, event):
+        path = urllib.parse.urlparse(view_.get_uri() or "").path
+        if path.startswith("/sorry"):
+            seen["asked"] = True
+        if event == WebKit2.LoadEvent.FINISHED and seen["asked"] and path == "/search" and not seen["passed"]:
+            seen["passed"] = True
+            window.destroy()
+
+    view.connect("load-changed", on_load)
+    view.load_uri(search_url(query or "google", ai=True))
+    window.show_all()
+    Gtk.main()
+    emit({"state": "verified" if seen["passed"] else "closed"})
+    return 0
+
+
+def main(argv):
+    args = argv[1:]
+    if args[:1] == ["--verify"]:
+        return verify(" ".join(args[1:]).strip())
+    # The island's look, so pages (and Google's code colours) match it.
+    light = args[:1] == ["--light"]
+    if args[:1] in (["--light"], ["--dark"]):
+        args = args[1:]
+    query = " ".join(args).strip()
+    url = search_url(query)
+    if not query:
+        emit({"state": "error", "error": "nothing to search", "url": url})
+        return 1
+    _lock = only_search()
+    answer = cached(query, light)
+    if answer:
+        emit(answer)
+        return 0
+
+    # Offscreen there's no GL context for WebKit's GPU compositing: draw in
+    # software (WebKit can't start offscreen otherwise).
+    os.environ.setdefault("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
+    os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+    try:
+        import gi
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("WebKit2", "4.1")
+        from gi.repository import GLib, Gtk, WebKit2
+    except (ImportError, ValueError) as e:
+        emit({"state": "missing", "error": str(e), "url": url})
+        return 0
+    mark("webkit loaded")
+
+    with open(os.path.join(HERE, "overview.js"), encoding="utf-8") as f:
+        script = ("location.pathname.startsWith('/sorry') ? JSON.stringify({state: 'blocked'}) : "
+                  + f.read().strip().rstrip(";"))
+
+    # Pages in the island's look (Google's code colours are made for it).
+    Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", not light)
+    view = WebKit2.WebView.new_with_context(webkit_context(WebKit2))
+    # Twice the density (page zoom 2 in a window twice as big, so the page
+    # keeps a desktop's width): pictures come as for a HiDPI screen.
+    view.set_zoom_level(2.0)
+    window = Gtk.OffscreenWindow()
+    window.set_default_size(2400, 1800)
+    window.add(view)
+    window.show_all()
+
+    poll = {"shape": None, "still": 0, "waited": 0, "started": False, "last": None, "final": None}
+
+    # Settles the search once: the first outcome wins and the loop ends;
+    # saving and printing come after it, never inside a poll's callback.
+    def finish(result):
+        if poll["final"] is None:
+            poll["final"] = result or {"state": "none"}
+            Gtk.main_quit()
+        return False
+
+    def read(view_, task):
+        if poll["final"] is not None:
+            return
+        try:
+            result = json.loads(view_.evaluate_javascript_finish(task).to_string())
+        except (GLib.Error, ValueError):
+            return
+        poll["last"] = result
+        if result.get("state") == "blocked":
+            finish(result)
+        elif result.get("state") == "ok":
+            if poll["shape"] is None:
+                mark("answer begun")
+            shape = (result.get("length"), len(result.get("sources") or []))
+            poll["still"] = poll["still"] + 1 if shape == poll["shape"] else 0
+            poll["shape"] = shape
+            # Done once Google adds what it adds under a finished answer (its
+            # feedback buttons, or its source cards) and nothing changed for
+            # ~0.75s; failing both, ~6s with nothing new (it can pause a few
+            # seconds mid-answer). (The page's data-complete flag is set on
+            # the first chunk already: no use.)
+            if ((result.get("done") or shape[1] > 0) and poll["still"] >= 5) or poll["still"] >= 40:
+                mark("answer done")
+                finish(result)
+        elif result.get("loaded"):
+            # ~12s after load with no answer begun: none (AI Mode can take 5s
+            # or more to start one).
+            poll["waited"] += 1
+            if poll["waited"] > 80:
+                finish(result)
+
+    def tick():
+        if poll["final"] is not None or not Gtk.main_level():
+            return False
+        view.evaluate_javascript(script, -1, None, None, None, read)
+        return True
+
+    def on_load(view_, event):
+        mark("page %s" % event.value_nick)
+        if event == WebKit2.LoadEvent.COMMITTED and not poll["started"]:
+            poll["started"] = True
+            GLib.timeout_add(150, tick)
+
+    def on_fail(view_, event, failing_uri, error):
+        finish({"state": "error", "error": error.message})
+        return True
+
+    view.connect("load-changed", on_load)
+    view.connect("load-failed", on_fail)
+    view.load_uri(search_url(query, ai=True))
+    GLib.timeout_add_seconds(TIMEOUT, lambda: finish(poll["last"]))
+    Gtk.main()
+
+    result = poll["final"] or poll["last"] or {"state": "none"}
+    for key in ("loaded", "length", "done"):
+        result.pop(key, None)
+    result["url"] = url
+    if result.get("state") == "ok":
+        # The cache is a nicety: if saving fails, the answer still shows.
+        try:
+            save_answer(query, result, light)
+        except Exception as e:  # noqa: BLE001
+            print("[cache] %s" % e, file=sys.stderr, flush=True)
+    mark("answer sent")
+    emit(result)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

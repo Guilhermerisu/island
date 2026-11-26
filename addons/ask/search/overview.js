@@ -1,0 +1,420 @@
+// Reads Google's AI Mode answer off its page, as a JSON string (see
+// overview.py). It leans on the page's structure and its stable markers, not
+// on Google's generated class names, which change all the time:
+//
+//   data-subtree "aimc"          the answer
+//   data-src-id                  a source card
+//   data-im                      a tile of the photo carousel
+//   data-pid                     a product tile
+//   /maps/dir/ links             a place's card (its directions)
+//   data-artifact-type "map"     a map
+//   data-ignore-copy             not the answer's text (labels, buttons, rows)
+//
+// Result: { state: "ok" | "none", loaded, done, length,
+//   blocks: [{ kind, text, rich?, cites: [{ name, href, icon }] , … }]
+//     kind text | heading | item (level?, marker?) | quote | code (lang, rich)
+//        | table (rows, header) | image (src) | map (src, legend)
+//        | products (items: title, price, store, img, href, note?)
+//        | places (items: name, rating, reviews, category, info, note, img,
+//                  photos, directions, site, phone, phoneLabel)
+//   sources: [{ site, title, snippet, href, link, icon }],
+//   links: [{ title, site, url, snippet, href, icon }]   (quick web results)
+//   images: [src]                                         (the photo carousel)
+// }
+(() => {
+  const none = () => JSON.stringify({ state: "none", loaded: document.readyState === "complete" });
+
+  // --- Helpers ---------------------------------------------------------------
+  const abs = h => { try { return h ? new URL(h, location.href).href : "" } catch (e) { return "" } };
+  const img = i => i ? (i.getAttribute("data-src") || i.currentSrc || i.src || "") : "";
+  const tidy = t => t.replace(/\s+/g, " ").replace(/\s+([.,;:!?)])/g, "$1").replace(/\(\s+/g, "(").trim();
+  const esc = t => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const hex = c => { const m = String(c).match(/\d+(\.\d+)?/g); return m ? "#" + m.slice(0, 3).map(x => (+x).toString(16).padStart(2, "0")).join("") : "" };
+  const size = i => Math.max(i.naturalWidth || 0, i.width || 0);
+  const lines = el => el.innerText.split("\n").map(x => x.trim()).filter(Boolean);
+  const param = (href, name) => { try { return new URL(href || "", location.href).searchParams.get(name) || "" } catch (e) { return "" } };
+  const REVIEWS = /^\([\d.,]+\s?(mil|mi|[KkMm])?\)$/i;
+
+  // --- The answer's box ------------------------------------------------------
+  // The answer (the last "aimc" box), widened to take in its source cards.
+  const answerRoot = [...document.querySelectorAll('[data-subtree~="aimc"]')].pop();
+  if (!answerRoot || answerRoot.innerText.trim().length <= 40) return none();
+  let panel = answerRoot;
+  for (let i = 0; i < 8 && panel.parentElement && !panel.querySelector("[data-src-id]"); i++) panel = panel.parentElement;
+  if (!panel.querySelector("[data-src-id]")) panel = answerRoot;
+
+  // --- Sources: the cards beside or below the answer ---------------------------
+  const sources = [], seenSource = new Set();
+  for (const card of panel.querySelectorAll("[data-src-id]")) {
+    const a = card.querySelector("a[href]");
+    if (!a) continue;
+    const href = abs(a.getAttribute("href"));
+    if (seenSource.has(href)) continue;
+    seenSource.add(href);
+    const icon = img(card.querySelector("img"));
+    const title = a.getAttribute("aria-label") || "";
+    const text = lines(card);
+    // The site's name, or its domain off the favicon's address when the name
+    // runs into the title.
+    let site = (text[0] || "").replace(title, "").trim();
+    const domain = (icon.match(/[?&]url=https?:\/\/(?:www\.)?([^/&]+)/) || [])[1] || "";
+    if (!site || site.length > 28) site = domain || site.slice(0, 28);
+    // The site's own address, when the link's ping carries it.
+    let link = param(a.getAttribute("ping"), "url");
+    if (!/^https?:\/\//.test(link)) link = /^https?:\/\/(?!www\.google\.)/.test(a.href) ? a.href : "";
+    sources.push({ site, title, snippet: text.filter(l => l !== text[0] && l !== title).join(" ").slice(0, 300), href, link, icon });
+  }
+
+  // --- Quick web results: link cards for a name (a brand, a site) --------------
+  const QUICK = /^(Resultados rápidos da Web|Quick web results|Resultados web rápidos)/i;
+  const quickBoxes = new Set([...panel.querySelectorAll('[role=heading][aria-level="4"]')]
+    .filter(h => QUICK.test(h.textContent.trim())).map(h => h.parentElement));
+  const links = [], seenLink = new Set();
+  for (const box of quickBoxes) {
+    for (const a of box.querySelectorAll("[data-fstnv] a[href], a[data-sb][href]")) {
+      const card = a.closest("[data-fstnv]") ? a.closest("[data-fstnv]").parentElement : a.parentElement;
+      // The site's address, when Google's link carries it in plain sight
+      // (its "url" is sometimes a token of Google's instead).
+      const url = ["data-sb", "ping"].map(attr => param(a.getAttribute(attr), "url")).find(u => /^https?:\/\//.test(u)) || "";
+      const text = card.innerText.split("\n").map(x => x.trim()).filter(x => /[\p{L}\p{N}]/u.test(x));
+      const title = a.getAttribute("aria-label") || text[0] || "";
+      const shown = text.find(l => /^https?:\/\//.test(l)) || "";
+      const at = text.indexOf(shown);
+      const domain = (shown || url).replace(/^https?:\/\/(www\.)?/, "").split(/[/?#]/)[0];
+      const site = (at > 0 && text[at - 1] !== title ? text[at - 1] : "") || domain;
+      const snippet = text.filter(l => l !== title && l !== shown && l !== site).sort((x, y) => y.length - x.length)[0] || "";
+      if (!title || seenLink.has(url || title)) continue;
+      seenLink.add(url || title);
+      links.push({ title, site, url, snippet: snippet.slice(0, 200), href: abs(a.getAttribute("href")), icon: img(card.querySelector("img")) });
+    }
+  }
+
+  // --- Places: a card each, found by its directions link -----------------------
+  // Its card: the widest box around the link holding no other place's, never
+  // past the place itself (a place's box is short and holds no list, table,
+  // carousel or map: with a single place, the box with just one directions
+  // link could be the whole answer). Some cards sit a dozen boxes up.
+  const BIG = 'ul, ol, table, pre, [data-im], [data-src-id], [data-artifact-type="map"]';
+  const placeCards = new Map();
+  for (const dir of panel.querySelectorAll('a[href*="/maps/dir/"]')) {
+    let card = dir;
+    for (let up = 0; up < 25; up++) {
+      const p = card.parentElement;
+      if (!p || p === panel || p.querySelectorAll('a[href*="/maps/dir/"]').length !== 1 || p.querySelector(BIG) || p.innerText.length > 700) break;
+      card = p;
+    }
+    if (placeCards.has(card)) continue;
+    const anchors = [...card.querySelectorAll("a[href]")];
+    const phoneLink = anchors.find(a => /^tel:/.test(a.getAttribute("href")));
+    const site = anchors.find(a => a !== dir && a !== phoneLink && a.getAttribute("role") === "link");
+    // Not what it says about the place: its buttons' labels (any language),
+    // and a strip of short videos' lengths ("0:22") and "See all".
+    const skip = new Set([dir, site, phoneLink, ...card.querySelectorAll("button, [role=button], [aria-describedby], a")].filter(Boolean)
+      .map(a => (a.getAttribute("aria-label") || a.innerText || "").trim()).filter(t => t && !t.includes("\n") && t.length < 30));
+    const text = lines(card).filter(x => !skip.has(x) && /[\p{L}\p{N}]/u.test(x)
+      && !/^\d{1,2}:\d{2}$/.test(x) && !/^(Ver tudo|See all|Ver todo|Mostrar tudo)$/i.test(x));
+    const rating = text.find(l => /^\d[.,]\d$/.test(l)) || "";
+    const reviews = (text.find(l => REVIEWS.test(l)) || "").replace(/[()]/g, "");
+    // After its name and rating: its kind, then status and address (short
+    // lines), then Google's sentences about it (its note).
+    const rest = text.filter((l, k) => k > 0 && l !== rating && !REVIEWS.test(l));
+    const facts = rest.filter(l => l.length < 70), says = rest.filter(l => l.length >= 70);
+    // Its pictures: a single place gets a strip of photos and short videos
+    // (a video's tile shows its length).
+    const photos = [];
+    for (const im of card.querySelectorAll("img")) {
+      const src = img(im);
+      if (!src || size(im) < 60 || photos.some(x => x.src === src)) continue;
+      let tile = im, duration = "";
+      for (let up = 0; up < 5 && tile.parentElement && tile.parentElement !== card; up++) {
+        tile = tile.parentElement;
+        if (tile.querySelectorAll("img").length > 1) break;
+        const m = tile.innerText.match(/\b(\d{1,2}:\d{2})\b/);
+        if (m) { duration = m[1]; break }
+      }
+      photos.push({ src, duration });
+    }
+    placeCards.set(card, {
+      name: text[0] || "", rating, reviews, category: facts[0] || "", note: says.join(" "),
+      info: facts.slice(1).join(" · ").replace(/^(Aberto|Fechado|Open|Closed|Abierto|Cerrado)(?=\S)/, "$1 · "),
+      img: img(card.querySelector("img")), photos: photos.length > 1 ? photos.slice(0, 10) : [],
+      directions: abs(dir.getAttribute("href")), site: site ? abs(site.getAttribute("href")) : "",
+      phone: phoneLink ? phoneLink.getAttribute("href").replace(/^tel:/, "") : "", phoneLabel: phoneLink ? phoneLink.innerText.trim() : "" });
+  }
+
+  // --- Reading the answer, block by block --------------------------------------
+  const blocks = [];
+  let cur = null;
+  const tidyRich = t => t.replace(/\s+/g, " ").replace(/\s+([.,;:!?)])/g, "$1").replace(/<(b|i|code)>\s*<\/\1>/g, "").trim();
+  const close = () => {
+    if (cur) {
+      cur.text = tidy(cur.text);
+      cur.rich = /<(b|i|code)>/.test(cur.rich) ? tidyRich(cur.rich) : "";
+      if (cur.text) blocks.push(cur);
+    }
+    cur = null;
+  };
+  const open = kind => { close(); cur = { kind, text: "", rich: "", cites: [] } };
+  const add = t => { if (!cur) open("text"); cur.text += t; cur.rich += esc(t) };
+  const push = block => { close(); blocks.push(Object.assign({ text: "", cites: [] }, block)) };
+  // Tiles (products, places) join the run of tiles just before them.
+  const pushTile = (kind, item) => {
+    const last = blocks[blocks.length - 1];
+    if ((!cur || !cur.text.trim()) && last && last.kind === kind) { cur = null; last.items.push(item) }
+    else push({ kind, items: [item] });
+  };
+
+  // A code block's text in Google's own colours: each piece in the colour the
+  // page paints it (where it differs from the block's), as rich text with
+  // its line breaks and spaces. "" when nothing is coloured.
+  const codeColors = pre => {
+    const base = hex(getComputedStyle(pre).color);
+    const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+    let out = "", coloured = false;
+    for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+      const piece = esc(t.textContent).replace(/ /g, "&nbsp;").replace(/\t/g, "&nbsp;&nbsp;&nbsp;&nbsp;").replace(/\n/g, "<br>");
+      const colour = hex(getComputedStyle(t.parentElement).color);
+      if (colour && colour !== base) { out += '<span style="color:' + colour + '">' + piece + "</span>"; coloured = true }
+      else out += piece;
+    }
+    return coloured ? out.replace(/(<br>)+$/, "") : "";
+  };
+  // A table cell's lines as it shows them: only what's on screen (a
+  // product's name can be hidden from screen readers but shown; their own
+  // line, "Opens the product's dialog", hidden from the screen), without its
+  // citation chips and buttons, a line per block.
+  const cellLines = c => {
+    const out = [""];
+    const go = n => {
+      if (n.nodeType === 3) { out[out.length - 1] += n.textContent; return }
+      // (A citation chip has its site's icon; a product's name can be a
+      // labelled link too.)
+      // (A box with display: contents has no box of its own, so it never
+      // checks visible; what's in it shows.)
+      if (n.nodeType !== 1 || /^(BUTTON|SVG|STYLE|SCRIPT)$/i.test(n.tagName) || (isCite(n) && n.querySelector("img"))) return;
+      const disp = getComputedStyle(n).display;
+      if (disp !== "contents" && !n.checkVisibility()) return;
+      const block = /^(block|flex|grid|list-item|-webkit-box|table)$/.test(disp);
+      if (block) out.push("");
+      for (const k of n.childNodes) go(k);
+      if (block) out.push("");
+    };
+    for (const k of c.childNodes) go(k);
+    return out.map(tidy).filter(Boolean);
+  };
+  // A citation chip: a labelled link that isn't a source card.
+  const isCite = n => n.tagName === "A" && n.getAttribute("aria-label") && !n.closest("[data-src-id]")
+    && (n.querySelector("img") || n.closest("[aria-hidden=true]") || n.getAttribute("aria-label") !== n.textContent.trim());
+  const cite = a => ({ name: a.getAttribute("aria-label"), href: abs(a.getAttribute("href")), icon: img(a.querySelector("img")) });
+
+  // A map: its picture (with the pins Google drew) and its legend. The dots
+  // carry their colour's name for screen readers ("Orange") just before each
+  // kind: that name is the kind's colour.
+  const COLOURS = /^(red|orange|yellow|amber|green|lime|teal|cyan|blue|indigo|purple|violet|pink|magenta|brown|gr[ae]y)$/i;
+  const readMap = (box, region) => {
+    const labels = [];
+    for (const leaf of box.querySelectorAll("*")) {
+      if (leaf.children.length || region.contains(leaf)) continue;
+      const label = leaf.textContent.trim();
+      if (label && !/©|^(Terms|Termos|Términos)$|^\d+([.,]\d+)?\s?(km|m|mi|ft)$/i.test(label) && !labels.includes(label)) labels.push(label);
+    }
+    const legend = [];
+    labels.forEach((label, k) => {
+      if (COLOURS.test(label) && labels[k + 1] && !COLOURS.test(labels[k + 1])) return;
+      legend.push({ label, colour: k > 0 && COLOURS.test(labels[k - 1]) ? labels[k - 1].toLowerCase() : "" });
+    });
+    return { kind: "map", src: img(region.querySelector("img")), label: region.getAttribute("aria-label") || "", legend };
+  };
+
+  // A product tile: picture, name, price and store.
+  const PRICE = /^(R\$|US\$|\$|€|£|¥|₹)\s?\d|\d\s?(€|zł|kr)$/;
+  const readTile = a => {
+    const text = lines(a);
+    const at = text.findIndex(l => PRICE.test(l));
+    return { pid: a.getAttribute("data-pid") || "", title: text[0] || "", price: at >= 0 ? text[at] : "",
+      store: (at >= 0 ? text.slice(at + 1) : text.slice(1)).join(" · "), img: img(a.querySelector("img")), href: abs(a.getAttribute("href")) };
+  };
+
+  const walk = n => {
+    if (n.nodeType === 3) { add(n.textContent); return }
+    if (n.nodeType !== 1 || quickBoxes.has(n)) return;
+    if (/^(SCRIPT|STYLE|BUTTON|TEXTAREA|SVG)$/i.test(n.tagName) || n.hasAttribute("data-src-id")) return;
+    // Dialogs (save to Drive, feedback) aren't the answer.
+    if (n.matches("[role=dialog], [role=alertdialog], [aria-modal=true], dialog, g-dialog")) return;
+    if (n.matches('[data-artifact-type="map"]') || (n.matches('[data-subtree~="aimm"]') && n.querySelector('[data-artifact-type="map"]'))) {
+      push(readMap(n, n.matches('[data-artifact-type="map"]') ? n : n.querySelector('[data-artifact-type="map"]')));
+      return;
+    }
+    if (placeCards.has(n)) { pushTile("places", placeCards.get(n)); return }
+    if (n.matches('a[href*="ai_overviews"]')) return;                       // "Learn more"
+    if (isCite(n)) { if (cur) cur.cites.push(cite(n)); return }
+    // aria-hidden marks citation chips, but also answer text waiting for its
+    // reveal animation (which never runs offscreen): only small boxes are chips.
+    if (n.getAttribute("aria-hidden") === "true" && !n.querySelector("li, pre, p, [role=heading]") && n.textContent.trim().length < 80) {
+      n.querySelectorAll("a[aria-label]").forEach(walk);
+      return;
+    }
+    const disp = getComputedStyle(n).display;
+    // display: contents boxes read as invisible to checkVisibility; their children show.
+    if (disp === "none" || (disp !== "contents" && !n.checkVisibility())) return;
+    // A shopping carousel: real products only (an id, a name, and a price or
+    // a picture; Google marks empty links this way too).
+    const tiles = (n.matches("a[data-pid]") ? [n] : n.hasAttribute("data-ignore-copy") ? [...n.querySelectorAll("a[data-pid]")] : [])
+      .map(readTile).filter(t => t.pid && t.title && (t.price || t.img));
+    if (tiles.length) {
+      for (const tile of tiles) {
+        const last = blocks[blocks.length - 1];
+        if ((!cur || !cur.text.trim()) && last && last.kind === "products" && last.items.some(x => x.pid === tile.pid)) continue;
+        pushTile("products", tile);
+      }
+      return;
+    }
+    if (n.hasAttribute("data-ignore-copy")) return;                          // labels, buttons, rows
+    // A code card: language label, the code, and a disclaimer.
+    const pres = n.tagName === "PRE" ? [n] : [...n.querySelectorAll("pre")];
+    if (pres.length === 1 && !n.querySelector("li, [role=heading]")) {
+      const pre = pres[0];
+      const extra = n.innerText.replace(pre.innerText, "").split("\n").map(x => x.trim()).filter(Boolean);
+      if (n === pre || extra.join(" ").length < 70) {
+        push({ kind: "code", lang: extra.find(x => /^[\w+#./-]{1,15}$/.test(x) && /\w/.test(x)) || "",
+          text: pre.textContent.replace(/\n+$/, ""), rich: codeColors(pre) });
+        return;
+      }
+    }
+    // A picture in the answer (a chart, a diagram): not the carousel's, a
+    // source's or a chip's.
+    if (n.tagName === "IMG") {
+      if (!n.closest("[data-im], [data-src-id], a[aria-label]") && size(n) >= 120 && img(n)) push({ kind: "image", src: img(n) });
+      return;
+    }
+    // A table: its rows of cells (the header first, when it has one).
+    if (n.tagName === "TABLE" || n.getAttribute("role") === "table" || n.getAttribute("role") === "grid") {
+      let rows = [...n.querySelectorAll("tr, [role=row]")]
+        .map(r => [...r.querySelectorAll("th, td, [role=cell], [role=columnheader], [role=rowheader], [role=gridcell]")]
+          .filter(c => c.closest("tr, [role=row]") === r).map(cellLines))
+        .filter(r => r.some(c => c.length));
+      // A comparison's cells each topped with their row's name ("Price",
+      // then the value): the name, once, as the row's first cell (the
+      // header's first left empty).
+      const named = r => r.length > 1 && r.every(c => c.length > 1 && c[0] === r[0][0]);
+      if (rows.some(named))
+        rows = rows.map(r => named(r) ? [[r[0][0]], ...r.map(c => c.slice(1))] : [[], ...r]);
+      rows = rows.map(r => r.map(c => c.join(" · ")));
+      if (rows.length) push({ kind: "table", rows, header: !!n.querySelector("th, [role=columnheader]"),
+        text: rows.map(r => r.join(" | ")).join("\n"), cites: [...n.querySelectorAll("a[aria-label]")].filter(isCite).map(cite) });
+      else close();
+      return;
+    }
+    // A formula: its text form.
+    if (n.tagName.toLowerCase() === "math") { add(n.getAttribute("alttext") || n.textContent); return }
+    // Bold, italics and inline code, kept in the rich text.
+    if ((/^(STRONG|B|EM|I)$/.test(n.tagName) || n.tagName === "CODE" && !n.closest("pre")) && !n.querySelector("li, p, div, ul, ol, table, pre")) {
+      const tag = /^(STRONG|B)$/.test(n.tagName) ? "b" : n.tagName === "CODE" ? "code" : "i";
+      if (!cur) open("text");
+      cur.rich += "<" + tag + ">";
+      n.childNodes.forEach(walk);
+      if (cur) cur.rich += "</" + tag + ">";
+      return;
+    }
+    // A highlight, without the screen reader's "[start/end of highlight]".
+    if (n.tagName === "MARK") {
+      for (const c of n.childNodes) if (!(c.nodeType === 1 && /^\[.*\]$/.test(c.textContent.trim()))) walk(c);
+      return;
+    }
+    const kind = n.getAttribute("role") === "heading" || /^H\d$/.test(n.tagName) ? "heading"
+      : n.tagName === "LI" ? "item" : n.tagName === "BLOCKQUOTE" ? "quote" : null;
+    const block = kind || /^(block|flex|grid|list-item|table|flow-root)$/.test(disp);
+    if (kind) open(kind); else if (block) close();
+    if (kind === "item") {
+      // Its depth in nested lists, and its number in a numbered one.
+      const list = n.parentElement;
+      let level = 0;
+      for (let a = list && list.parentElement; a && a !== panel; a = a.parentElement) if (/^(UL|OL)$/.test(a.tagName)) level++;
+      cur.level = level;
+      if (list && list.tagName === "OL") {
+        const items = [...list.children].filter(c => c.tagName === "LI");
+        cur.marker = ((parseInt(list.getAttribute("start"), 10) || 1) + items.indexOf(n)) + ".";
+      }
+    }
+    n.childNodes.forEach(walk);
+    if (block) close();
+  };
+  panel.childNodes.forEach(walk);
+  close();
+
+  // --- Tidying up --------------------------------------------------------------
+  // Tiles Google interleaves with a line about each (tile, its line, tile…):
+  // one carousel, each line as its tile's note.
+  const noteOn = (b, text) => { const it = b.items[b.items.length - 1]; it.note = it.note ? it.note + " " + text : text };
+  const key = x => x.pid || x.href || x.directions;
+  for (let k = 0; k < blocks.length; k++) {
+    const b = blocks[k];
+    if (b.kind !== "products" && b.kind !== "places") continue;
+    for (;;) {
+      const next = blocks[k + 1], after = blocks[k + 2];
+      if (next && next.kind === "text" && after && after.kind === b.kind) {
+        noteOn(b, next.text);
+        blocks.splice(k + 1, 1);
+      } else if (next && next.kind === b.kind) {
+        for (const item of next.items) if (!b.items.some(x => key(x) === key(item))) b.items.push(item);
+        blocks.splice(k + 1, 1);
+      } else if (next && next.kind === "text" && b.items.length > 1 && !(next.cites || []).length && !/[:?]\s*$/.test(next.text)
+        && b.items.slice(0, -1).every(x => x.note) && !b.items[b.items.length - 1].note) {
+        noteOn(b, next.text);                                                 // the last tile's line
+        blocks.splice(k + 1, 1);
+      } else break;
+    }
+  }
+
+  const isText = b => b && b.kind === "text";
+  // The map's credits, and Google's "AI can make mistakes" notes (they carry
+  // a link, which would read as a source further down).
+  const CREDITS = /^(Map data|Dados do mapa|Datos del mapa|Kartendaten).*©|^©\s?\d{4}|^(Terms|Termos|Términos)$/i;
+  const DISCLAIMER = /^((A|As respostas da) IA (pode|podem) (cometer|conter) erros|AI (responses )?(may|can) (include|contain|make) mistakes|(La IA|Las respuestas de (la )?IA) (puede|pueden) (cometer|contener) errores)/i;
+  for (let k = blocks.length - 1; k >= 0; k--) if (isText(blocks[k]) && (CREDITS.test(blocks[k].text) || DISCLAIMER.test(blocks[k].text))) blocks.splice(k, 1);
+  // Trailing UI words ("Ask about", "+5", "Show more").
+  while (isText(blocks[blocks.length - 1]) && blocks[blocks.length - 1].text.length < 30 && !/[.!?:)]$/.test(blocks[blocks.length - 1].text)) blocks.pop();
+
+  const untrimmed = blocks.slice();
+  // This isn't a chat: Google's invitation to keep chatting goes. It's the
+  // trailing run of text and list items with no sources, from its first
+  // paragraph ending in ":" or "?" ("Would you like to know more about: …"
+  // and its suggestions); then any closing offer to go on ("If you tell me
+  // where you're leaving from, I can…").
+  let tail = blocks.length;
+  while (tail > 0 && !(blocks[tail - 1].cites || []).length && /^(text|item)$/.test(blocks[tail - 1].kind)) tail--;
+  const invite = blocks.findIndex((b, k) => k >= tail && isText(b) && /[:?]\s*$/.test(b.text));
+  if (invite >= 0) blocks.length = invite;
+  const OFFER = /\b(posso|poderia|quer que eu|me (diga|informe|conte|fale)|se (você|voce) (me )?(disser|informar|contar|quiser)|gostaria que eu|i can|i could|let me know|tell me|would you like|if you (tell|let) me|puedo|podr[ií]a|d[ií]me|si me (dices|indicas)|quieres que)\b/i;
+  while (isText(blocks[blocks.length - 1]) && !(blocks[blocks.length - 1].cites || []).length && OFFER.test(blocks[blocks.length - 1].text)) blocks.pop();
+  // Unless that's all Google said: no answer before it (a line or two, no
+  // sources, nothing but text), it's asking what it needs to answer ("tell
+  // me which subject: …"), and that stays whole.
+  const substantive = blocks.some(b => !/^(text|heading|item|quote)$/.test(b.kind) || (b.cites || []).length)
+    || blocks.reduce((n, b) => n + (b.text || "").length, 0) >= 300;
+  if (!substantive) blocks.splice(0, blocks.length, ...untrimmed);
+
+  const answer = blocks.filter(b => !/^(text|heading|item|quote)$/.test(b.kind) || (b.text.length > 1 && !/^\+\d+$/.test(b.text)));
+
+  // --- The photo carousel ------------------------------------------------------
+  // AI Mode's carousel on top (tiles marked data-im, pictures embedded in the
+  // page). Without one, other big pictures in the answer: never a source's,
+  // chip's, product's, place's or the map's, which show on their own.
+  let pictures = [...panel.querySelectorAll("[data-im] img")];
+  if (!pictures.length) pictures = [...panel.querySelectorAll("img")]
+    .filter(i => !i.closest('[data-src-id], [data-ignore-copy], a[aria-label], a[data-pid], [data-artifact-type="map"]')
+      && ![...placeCards.keys()].some(card => card.contains(i)));
+  const images = [...new Set(pictures.filter(i => size(i) >= 120).map(img).filter(Boolean))].slice(0, 10);
+
+  return JSON.stringify({
+    state: answer.length ? "ok" : "none",
+    loaded: document.readyState === "complete",
+    // Google adds the answer's feedback buttons only once it's written.
+    done: [...document.querySelectorAll("[aria-label]")].some(e => /^(Boa resposta|Resposta ruim|Good response|Bad response|Buena respuesta|Mala respuesta)$/i.test(e.getAttribute("aria-label").trim())),
+    length: answer.reduce((n, b) => n + b.text.length, 0),
+    blocks: answer,
+    sources,
+    links: links.slice(0, 2),
+    images,
+  });
+})()
