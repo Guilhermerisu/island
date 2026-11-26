@@ -575,6 +575,7 @@ Item {
               }
             }
             CodeCard { answer: answerView; block: parent; width: parent.width }
+            TableCard { answer: answerView; block: parent; width: parent.width }
             // A picture inside the answer (a chart, a diagram), at the
             // column's width at most, with rounded corners.
             Item {
