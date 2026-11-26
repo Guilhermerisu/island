@@ -33,8 +33,8 @@ Item {
   // Google: the AI Overview read off the search (see search/overview.py),
   // with its sources, and the search itself to open in the browser.
   readonly property bool google: provider && provider.cli === "google"
-  // Google's answer keeps this gutter on its right: the scrollbar sits
-  // clear of it.
+  // Google's answer keeps this gutter on its right: the carousel's right
+  // arrow reaches 14px into it, and the scrollbar sits clear of both.
   readonly property int gutter: google ? 34 : 0
   property var sources: []
   // Pictures from the answer, saved by overview.py to a folder in RAM.
@@ -125,9 +125,10 @@ Item {
     links = []
     searchUrl = ""
     blocked = false
-    // A new search starts fresh: sources closed, at the top.
+    // A new search starts fresh: sources closed, at the top, carousel at its start.
     sourcesOpen = false
     scroller.contentY = 0
+    photoCarousel.reset()
     if (!question || !provider) return
     busy = true
     runner.running = false
@@ -505,6 +506,8 @@ Item {
           font.pixelSize: answer.host.theme.size.title1
           font.weight: Font.DemiBold
         }
+        PhotoCarousel { id: photoCarousel; answer: answerView }
+        QuickLinks { answer: answerView; width: blockList.width }
         Repeater {
           model: answer.blocks
           delegate: Column {
