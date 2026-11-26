@@ -572,11 +572,15 @@ Item {
                 color: answer.host.theme.text
                 leftPadding: block.kind === "code" ? 14 : block.kind === "quote" ? 14 : item ? (block.modelData.level || 0) * 20 : 0
                 rightPadding: block.kind === "code" ? 14 : 0
-                // Headings get room above them, apart from what came before.
-                topPadding: block.kind === "heading" ? 10 : 0
-                font.family: answer.host.theme.textFontFamily
-                font.pixelSize: block.kind === "heading" ? answer.host.theme.size.title2
-                  : block.kind === "code" ? answer.host.theme.size.body : answer.host.theme.size.title3
+                // Headings get room above them, apart from what came before. A
+                // formula on its own is centred, larger, in a serif face (as on
+                // Google's page).
+                topPadding: block.kind === "heading" ? 10 : block.kind === "math" ? 6 : 0
+                bottomPadding: block.kind === "math" ? 6 : 0
+                horizontalAlignment: block.kind === "math" ? Text.AlignHCenter : Text.AlignLeft
+                font.family: block.kind === "math" ? "serif" : answer.host.theme.textFontFamily
+                font.pixelSize: block.kind === "heading" || block.kind === "math" ? answer.host.theme.size.title2
+                  : answer.host.theme.size.title3
                 font.weight: block.kind === "heading" ? Font.DemiBold : Font.Normal
                 font.italic: block.kind === "quote"
                 lineHeight: 1.2

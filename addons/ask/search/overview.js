@@ -13,6 +13,7 @@
 // Result: { state: "ok" | "none", loaded, done, length,
 //   blocks: [{ kind, text, rich?, cites: [{ name, href, icon }] , … }]
 //     kind text | heading | item (level?, marker?) | quote | code (lang, rich)
+//        | math (a formula on its own: text, rich)
 //        | table (rows, header) | image (src) | map (src, legend)
 //        | products (items: title, price, store, img, href, note?)
 //        | places (items: name, rating, reviews, category, info, note, img,
@@ -27,7 +28,8 @@
   // --- Helpers ---------------------------------------------------------------
   const abs = h => { try { return h ? new URL(h, location.href).href : "" } catch (e) { return "" } };
   const img = i => i ? (i.getAttribute("data-src") || i.currentSrc || i.src || "") : "";
-  const tidy = t => t.replace(/\s+/g, " ").replace(/\s+([.,;:!?)])/g, "$1").replace(/\(\s+/g, "(").trim();
+  // (Google's word joiners, after formulas in a line, go: see the formulas.)
+  const tidy = t => t.replace(/\u2060/g, "").replace(/\s+/g, " ").replace(/\s+([.,;:!?)])/g, "$1").replace(/\(\s+/g, "(").trim();
   const esc = t => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const hex = c => { const m = String(c).match(/\d+(\.\d+)?/g); return m ? "#" + m.slice(0, 3).map(x => (+x).toString(16).padStart(2, "0")).join("") : "" };
   const size = i => Math.max(i.naturalWidth || 0, i.width || 0);
@@ -145,11 +147,11 @@
   // --- Reading the answer, block by block --------------------------------------
   const blocks = [];
   let cur = null;
-  const tidyRich = t => t.replace(/\s+/g, " ").replace(/\s+([.,;:!?)])/g, "$1").replace(/<(b|i|code)>\s*<\/\1>/g, "").trim();
+  const tidyRich = t => t.replace(/\u2060/g, "").replace(/\s+/g, " ").replace(/\s+([.,;:!?)])/g, "$1").replace(/<(b|i|code|sup|sub)>\s*<\/\1>/g, "").trim();
   const close = () => {
     if (cur) {
       cur.text = tidy(cur.text);
-      cur.rich = /<(b|i|code)>/.test(cur.rich) ? tidyRich(cur.rich) : "";
+      cur.rich = /<(b|i|code|sup|sub)>/.test(cur.rich) ? tidyRich(cur.rich) : "";
       if (cur.text) blocks.push(cur);
     }
     cur = null;
@@ -224,6 +226,131 @@
       legend.push({ label, colour: k > 0 && COLOURS.test(labels[k - 1]) ? labels[k - 1].toLowerCase() : "" });
     });
     return { kind: "map", src: img(region.querySelector("img")), label: region.getAttribute("aria-label") || "", legend };
+  };
+
+  // A formula (MathML) as text: its structure kept (powers and indices as
+  // super/subscripts, roots with √, fractions in a line), never the
+  // screen readers' spoken form that comes with it. Returns [plain, rich]:
+  // plain in Unicode (b², √Δ, (−b ± √Δ)/(2a)), rich with <i> letters and
+  // <sup>/<sub>.
+  const SUP = { "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴", "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹", "+": "⁺", "-": "⁻", "−": "⁻", "=": "⁼", "(": "⁽", ")": "⁾", "n": "ⁿ", "i": "ⁱ" };
+  const SUB = { "0": "₀", "1": "₁", "2": "₂", "3": "₃", "4": "₄", "5": "₅", "6": "₆", "7": "₇", "8": "₈", "9": "₉", "+": "₊", "-": "₋", "−": "₋", "=": "₌", "(": "₍", ")": "₎", "a": "ₐ", "e": "ₑ", "o": "ₒ", "x": "ₓ", "i": "ᵢ", "j": "ⱼ", "n": "ₙ" };
+  const script = (t, map, mark) => [...t].every(ch => map[ch]) ? [...t].map(ch => map[ch]).join("") : mark + "(" + t + ")";
+  // One symbol (a letter, a number, a root, something in brackets) needs no
+  // brackets around it in a line; anything more does: (−b ± √Δ)/(2a).
+  const grouped = t => /^(\p{L}|[\p{N}.]+|√\S+|\(.*\))$/u.test(t) ? t : "(" + t + ")";
+  const SPACED = /^[=±≠≈≤≥<>→⇒⇔⟹⟸⟺↔∴∈+−×÷⋅·]$/;
+  const mathml = el => {
+    const kids = n => [...n.children].filter(c => !/^annotation/.test(c.localName));
+    const go = n => {
+      const tag = n.localName, k = kids(n);
+      if (tag === "mi") { const t = n.textContent.trim(); return [t, t.length === 1 && /\p{L}/u.test(t) ? "<i>" + esc(t) + "</i>" : esc(t)] }
+      if (/^(mn|mtext|ms)$/.test(tag)) { const t = n.textContent.trim(); return [t, esc(t)] }
+      if (tag === "mo") {
+        const t = n.textContent.trim();
+        // A binary operator gets spaces, unless it opens its row (a sign).
+        const spaced = SPACED.test(t) && n.previousElementSibling && !/^mo$/.test(n.previousElementSibling.localName);
+        return spaced || /^[=±≠≈≤≥<>→⇒⇔⟹⟸⟺↔∴]$/.test(t) ? [" " + t + " ", " " + esc(t) + " "] : [t, esc(t)];
+      }
+      const parts = k.map(go);
+      if (tag === "msup" && parts.length === 2) return [parts[0][0] + script(parts[1][0], SUP, "^"), parts[0][1] + "<sup>" + parts[1][1] + "</sup>"];
+      if (tag === "msub" && parts.length === 2) return [parts[0][0] + script(parts[1][0], SUB, "_"), parts[0][1] + "<sub>" + parts[1][1] + "</sub>"];
+      if (tag === "msubsup" && parts.length === 3) return [parts[0][0] + script(parts[1][0], SUB, "_") + script(parts[2][0], SUP, "^"),
+        parts[0][1] + "<sub>" + parts[1][1] + "</sub><sup>" + parts[2][1] + "</sup>"];
+      if (tag === "mfrac" && parts.length === 2) return [grouped(parts[0][0].trim()) + "/" + grouped(parts[1][0].trim()),
+        (grouped(parts[0][0].trim()) === parts[0][0].trim() ? parts[0][1] : "(" + parts[0][1] + ")") + "/" + (grouped(parts[1][0].trim()) === parts[1][0].trim() ? parts[1][1] : "(" + parts[1][1] + ")")];
+      if (tag === "msqrt") { const t = parts.map(x => x[0]).join("").trim(), r = parts.map(x => x[1]).join("").trim(); return grouped(t) === t ? ["√" + t, "√" + r] : ["√(" + t + ")", "√(" + r + ")"] }
+      if (tag === "mroot" && parts.length === 2) return [script(parts[1][0], SUP, "") + "√" + grouped(parts[0][0].trim()), "<sup>" + parts[1][1] + "</sup>√" + parts[0][1]];
+      return [parts.map(x => x[0]).join(""), parts.map(x => x[1]).join("")];
+    };
+    const [plain, rich] = go(el);
+    return [plain.replace(/\s+/g, " ").trim(), rich.replace(/\s+/g, " ").trim()];
+  };
+
+  // A formula Google draws as pictures, by the LaTeX each carries (in
+  // pieces: \hphantom{} at the start of all but the first), as mathml
+  // above does it: [plain, rich].
+  const GREEK = { alpha: "α", beta: "β", gamma: "γ", Gamma: "Γ", delta: "δ", Delta: "Δ", epsilon: "ε", varepsilon: "ε", theta: "θ", Theta: "Θ",
+    lambda: "λ", Lambda: "Λ", mu: "μ", pi: "π", Pi: "Π", rho: "ρ", sigma: "σ", Sigma: "Σ", tau: "τ", phi: "φ", varphi: "φ", Phi: "Φ", omega: "ω", Omega: "Ω" };
+  const SYMBOL = { pm: "±", mp: "∓", cdot: "⋅", times: "×", div: "÷", le: "≤", leq: "≤", ge: "≥", geq: "≥", ne: "≠", neq: "≠", approx: "≈",
+    to: "→", rightarrow: "→", Rightarrow: "⇒", leftrightarrow: "↔", Leftrightarrow: "⇔", infty: "∞", in: "∈", ldots: "…", cdots: "⋯", circ: "∘", degree: "°",
+    "{": "{", "}": "}", "%": "%", "$": "$", "&": "&", "#": "#", "_": "_" };
+  const latex = src => {
+    let i = 0;
+    const ws = () => { while (/\s/.test(src[i] || "")) i++ };
+    const val = (p, r) => ({ p, r: r === undefined ? esc(p) : r, op: false });
+    const op = p => ({ p, r: esc(p), op: true });
+    const join = list => {
+      let p = "", r = "";
+      list.forEach((t, k) => {
+        const spaced = t.op && (/^[=±∓≠≈≤≥<>→⇒↔⇔∈]$/.test(t.p) || (k > 0 && !list[k - 1].op));
+        p += spaced ? " " + t.p + " " : t.p;
+        r += spaced ? " " + t.r + " " : t.r;
+      });
+      return val(p.replace(/\s+/g, " ").trim(), r.replace(/\s+/g, " ").trim());
+    };
+    const arg = () => {
+      ws();
+      if (src[i] === "{") { i++; const t = seq("}"); i++; return t }
+      return item() || val("");
+    };
+    const word = () => { const m = /^[A-Za-z]+|^./.exec(src.slice(i)); i += m ? m[0].length : 0; return m ? m[0] : "" };
+    const item = () => {
+      const c = src[i];
+      if (c === "{") { i++; const t = seq("}"); i++; return t }
+      if (c === "\\") {
+        i++;
+        const name = word();
+        if (name === "frac" || name === "dfrac" || name === "tfrac") {
+          const a = arg(), b = arg(), g = x => grouped(x.p) === x.p ? x.r : "(" + x.r + ")";
+          return val(grouped(a.p) + "/" + grouped(b.p), g(a) + "/" + g(b));
+        }
+        if (name === "sqrt") {
+          ws();
+          let n = null;
+          if (src[i] === "[") { const end = src.indexOf("]", i); n = src.slice(i + 1, end); i = end + 1 }
+          const x = arg(), root = grouped(x.p) === x.p ? ["√" + x.p, "√" + x.r] : ["√(" + x.p + ")", "√(" + x.r + ")"];
+          return n ? val(script(n, SUP, "") + root[0], "<sup>" + esc(n) + "</sup>" + root[1]) : val(root[0], root[1]);
+        }
+        if (/^(h|v)?phantom$/.test(name)) { arg(); return null }
+        if (/^(left|right|big|Big|bigg|Bigg)$/.test(name)) { ws(); return src[i] === "\\" ? item() : val(src[i++] === "." ? "" : src[i - 1]) }
+        if (/^(text|mathrm|mathbf|mathit|operatorname|textbf|textit)$/.test(name)) { const t = arg(); return val(t.p, t.r.replace(/<\/?i>/g, "")) }
+        if (GREEK[name]) return val(GREEK[name]);
+        if (SYMBOL[name]) return /^[{}%$&#_∞…⋯°]$/.test(SYMBOL[name]) ? val(SYMBOL[name]) : op(SYMBOL[name]);
+        if (/^[,;:! ]$|^(quad|qquad)$/.test(name)) return null;
+        return val(name);
+      }
+      if (/[0-9.]/.test(c)) { const m = /^[0-9.]+/.exec(src.slice(i)); i += m[0].length; return val(m[0]) }
+      if (/\p{L}/u.test(c)) { i++; return val(c, "<i>" + esc(c) + "</i>") }
+      i++;
+      if (c === "-") return op("−");
+      if (/[=+<>]/.test(c)) return op(c);
+      return val(c);
+    };
+    const seq = end => {
+      const list = [];
+      for (ws(); i < src.length && src[i] !== end; ws()) {
+        if (src[i] === "^" || src[i] === "_") {
+          const up = src[i++] === "^", x = arg(), last = list.pop() || val("");
+          list.push(val(last.p + script(x.p, up ? SUP : SUB, up ? "^" : "_"), last.r + (up ? "<sup>" + x.r + "</sup>" : "<sub>" + x.r + "</sub>")));
+          continue;
+        }
+        const t = item();
+        if (t && (t.p || t.op)) list.push(t);
+      }
+      return join(list);
+    };
+    const all = seq(undefined);
+    return [all.p, all.r];
+  };
+  // A formula in a line: Google puts a word joiner (U+2060) right after it.
+  const joined = n => {
+    for (let s = n; s && s !== panel; s = s.parentElement) {
+      let x = s.nextSibling;
+      while (x && !x.textContent.trim() && !x.textContent.includes("\u2060")) x = x.nextSibling;
+      if (x) return x.textContent.startsWith("\u2060");
+    }
+    return false;
   };
 
   // A product tile: picture, name, price and store.
@@ -305,8 +432,19 @@
       else close();
       return;
     }
-    // A formula: its text form.
-    if (n.tagName.toLowerCase() === "math") { add(n.getAttribute("alttext") || n.textContent); return }
+    // A formula: a block one (data-xpm-math-type "block", on a line of its
+    // own) is its own block, one in a line (an inline one, or a block one
+    // with Google's word joiner after it) joins the text. In MathML, or
+    // drawn as pictures carrying their LaTeX.
+    if (n.localName === "math" || n.hasAttribute("data-xpm-math-type")) {
+      const m = n.localName === "math" ? n : n.querySelector("math");
+      const [plain, rich] = m ? mathml(m)
+        : latex([...n.querySelectorAll("img[data-xpm-latex]")].map(i => i.getAttribute("data-xpm-latex")).join(" "));
+      if (!plain) return;
+      if (n.getAttribute("data-xpm-math-type") === "block" && !joined(n)) push({ kind: "math", text: plain, rich });
+      else { if (!cur) open("text"); cur.text += plain; cur.rich += rich }
+      return;
+    }
     // Bold, italics and inline code, kept in the rich text.
     if ((/^(STRONG|B|EM|I)$/.test(n.tagName) || n.tagName === "CODE" && !n.closest("pre")) && !n.querySelector("li, p, div, ul, ol, table, pre")) {
       const tag = /^(STRONG|B)$/.test(n.tagName) ? "b" : n.tagName === "CODE" ? "code" : "i";
@@ -394,7 +532,7 @@
     || blocks.reduce((n, b) => n + (b.text || "").length, 0) >= 300;
   if (!substantive) blocks.splice(0, blocks.length, ...untrimmed);
 
-  const answer = blocks.filter(b => !/^(text|heading|item|quote)$/.test(b.kind) || (b.text.length > 1 && !/^\+\d+$/.test(b.text)));
+  const answer = blocks.filter(b => !/^(text|heading|item|quote|math)$/.test(b.kind) || b.kind === "math" || (b.text.length > 1 && !/^\+\d+$/.test(b.text)));
 
   // --- The photo carousel ------------------------------------------------------
   // AI Mode's carousel on top (tiles marked data-im, pictures embedded in the
