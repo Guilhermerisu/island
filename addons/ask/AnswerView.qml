@@ -6,6 +6,7 @@ import Quickshell.Io
 import Quickshell.Widgets
 import "../../components"
 import "google"
+import "google/languages.js" as Languages
 
 // Siri-style answers: a question typed in the launcher is sent to the chosen
 // AI through its command-line tool, signed in with your own account (Claude
@@ -163,6 +164,21 @@ Item {
   // One line of JSON from overview.py: the overview's blocks as plain text
   // (headings on their own line, items as bullets, code indented), or why
   // there's none.
+  // Google's code colours, kept as they are, except any that would be hard to
+  // read on the island's background (a "theme" look can be any colour):
+  // that one is moved toward the island's text colour, step by step, only
+  // until it reads (WCAG's 3:1 for highlighted text), so it keeps its hue.
+  function readableColours(rich) {
+    var theme = host.theme
+    return String(rich).replace(/color:(#[0-9a-fA-F]{6})/g, function(all, hex) {
+      var c = Qt.color(hex)
+      for (var k = 0; k < 12 && theme.contrastRatio(c, theme.background) < 3; k++)
+        c = Qt.tint(c, theme.withAlpha(theme.text, 0.15))
+      return "color:" + c.toString()
+    })
+  }
+  // A code block's language as it's written (see google/languages.js).
+  function languageName(lang) { return Languages.name(lang) }
   // A citation's icon: the source card's for the same site (fetched sharp,
   // see overview.py), else the chip's own.
   function citeIconFor(cite) {
@@ -520,7 +536,7 @@ Item {
             // Text, headings, list items (numbered, nested), quotes and code:
             // one line of text, rich (bold, italics) when it has any.
             Item {
-              visible: block.kind !== "table" && block.kind !== "image" && block.kind !== "products" && block.kind !== "places" && block.kind !== "map"
+              visible: block.kind !== "table" && block.kind !== "image" && block.kind !== "code" && block.kind !== "products" && block.kind !== "places" && block.kind !== "map"
               width: parent.width
               height: visible ? blockText.implicitHeight : 0
               // A quote's bar.
@@ -558,6 +574,7 @@ Item {
                 lineHeight: 1.2
               }
             }
+            CodeCard { answer: answerView; block: parent; width: parent.width }
             // A picture inside the answer (a chart, a diagram), at the
             // column's width at most, with rounded corners.
             Item {
