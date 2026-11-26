@@ -1,8 +1,11 @@
 import QtQuick
+import QtQuick.Effects
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
+import Quickshell.Widgets
 import "../../components"
+import "google"
 
 // Siri-style answers: a question typed in the launcher is sent to the chosen
 // AI through its command-line tool, signed in with your own account (Claude
@@ -17,12 +20,33 @@ Item {
   // The addon (see AskAddon), which holds the question and the AI.
   required property var ask
   property bool active: false
+  // This view, for its parts (see google/): their `answer` property would
+  // shadow the id here.
+  readonly property Item answerView: answer
 
   readonly property var provider: ask.provider
   property string question: ""
   property string text: ""
   property string error: ""
   property bool busy: false
+
+  // Google: the AI Overview read off the search (see search/overview.py),
+  // with its sources, and the search itself to open in the browser.
+  readonly property bool google: provider && provider.cli === "google"
+  // Google's answer keeps this gutter on its right: the scrollbar sits
+  // clear of it.
+  readonly property int gutter: google ? 34 : 0
+  property var sources: []
+  // Pictures from the answer, saved by overview.py to a folder in RAM.
+  property var images: []
+  // The answer's blocks (text, heading, item, code), each with its citations.
+  property var blocks: []
+  // Quick web results (for a name: a brand, a site), shown as cards when
+  // there are no pictures.
+  property var links: []
+  property string searchUrl: ""
+  // Google asked whether a person is searching: Verify shows its page to answer.
+  property bool blocked: false
 
   // What the model is told, plus facts about this install so answers about
   // the desktop are concrete instead of guesses: where things are
@@ -72,15 +96,42 @@ Item {
     }
   }
   Keys.onEscapePressed: host.view = "rest"
+  // Google's answer keeps a search box on top: clicking it, "/", or typing
+  // (its first letter, carried over) goes back to the launcher.
+  Keys.onPressed: function(event) {
+    if (!google || thinking) return
+    if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
+    var t = event.text
+    if (!t || t.length !== 1 || t.charCodeAt(0) < 32 || t.charCodeAt(0) === 127) return
+    event.accepted = true
+    searchAgain(t === "/" ? "" : t)
+  }
+  // Back to the Omarchy menu's search (Super+Space's "Search or ask"), at
+  // its top level, with what was typed already in.
+  function searchAgain(seed) {
+    host.menuRoute = "root"
+    host.view = "menu"
+  }
 
   function start(q) {
     question = String(q || "").trim()
     text = ""
     error = ""
+    sources = []
+    images = []
+    blocks = []
+    links = []
+    searchUrl = ""
+    blocked = false
+    // A new search starts fresh: at the top.
+    scroller.contentY = 0
     if (!question || !provider) return
     busy = true
     runner.running = false
-    if (provider.cli === "claude") {
+    if (provider.cli === "google") {
+      searchUrl = "https://www.google.com/search?q=" + encodeURIComponent(question)
+      runner.command = ["python3", ask.overviewScript, host.theme.isLight ? "--light" : "--dark", question]
+    } else if (provider.cli === "claude") {
       var claudeModel = String(ask.claudeModel || "haiku")
       runner.command = ["claude", "-p",
         "--setting-sources", "", "--strict-mcp-config", "--tools", "",
@@ -105,8 +156,57 @@ Item {
     runner.running = true
   }
 
+  // One line of JSON from overview.py: the overview's blocks as plain text
+  // (headings on their own line, items as bullets, code indented), or why
+  // there's none.
+  // A citation's icon: the source card's for the same site (fetched sharp,
+  // see overview.py), else the chip's own.
+  function citeIconFor(cite) {
+    if (!cite) return ""
+    var site = String(cite.name || "").split(" \u00b7 ")[0].toLowerCase()
+    for (var i = 0; i < sources.length; i++)
+      if (String(sources[i].site || sources[i].title || "").toLowerCase() === site && sources[i].icon) return sources[i].icon
+    return cite.icon || ""
+  }
+  // The blocks as plain text (for Copy): items as bullets, code indented.
+  function plainText(list) {
+    return (list || []).map(function(b) {
+      if (b.kind === "item") return "    ".repeat(b.level || 0) + (b.marker || "•") + " " + b.text
+      if (b.kind === "places") return (b.items || []).map(function(p) { return [p.name, p.rating ? "\u2605 " + p.rating : "", p.category, p.info, p.phoneLabel].filter(function(x) { return x }).join(" \u00b7 ") }).join("\n")
+      if (b.kind === "products") return (b.items || []).map(function(p) { return p.title + (p.price ? " — " + p.price : "") + (p.store ? " (" + p.store + ")" : "") }).join("\n")
+      if (b.kind === "code") return b.text.split("\n").map(function(l) { return "    " + l }).join("\n")
+      return b.text
+    }).join("\n\n")
+  }
+  function handleOverview(result) {
+    if (result.url) searchUrl = result.url
+    if (result.state === "ok") {
+      text = plainText(result.blocks)
+      blocks = result.blocks || []
+      sources = (result.sources || []).filter(function(s) { return (s.link || s.href) && (s.site || s.title) })
+      // The carousel's pictures, saved by overview.py.
+      images = result.photos || []
+      links = result.links || []
+    } else if (result.state === "none") {
+      text = "No AI Overview for this search."
+    } else if (result.state === "blocked") {
+      text = "Google wants to check it's you. Verify once, and the search runs again."
+      blocked = true
+    } else if (result.state === "missing") {
+      error = "Showing Google's AI Overview here needs WebKitGTK (webkit2gtk-4.1)."
+    } else {
+      error = String(result.error || "Couldn't search Google")
+    }
+    busy = false
+  }
+
   function handle(line) {
     var event
+    if (google) {
+      try { event = JSON.parse(line) } catch (e) { return }
+      handleOverview(event)
+      return
+    }
     try { event = JSON.parse(line) } catch (e) {
       var trimmed = String(line || "").trim()
       if (trimmed && !text && /error|failed|denied|unauthorized|tier/i.test(trimmed)) {
@@ -157,16 +257,40 @@ Item {
   }
 
   Process { id: helper }
-  function copy() {
-    helper.command = ["wl-copy", "--", text]
+  // Google's check, in a window of the island's own web view (overview.py
+  // --verify); answered, the search runs again.
+  Process {
+    id: verifier
+    command: ["python3", answer.ask.overviewScript, "--verify", answer.question]
+    stdout: SplitParser {
+      onRead: function(line) {
+        var result
+        try { result = JSON.parse(line) } catch (e) { return }
+        if (result.state === "verified") answer.start(answer.question)
+      }
+    }
+  }
+  function copy() { copyText(text) }
+  function copyText(t) {
+    helper.command = ["wl-copy", "--", t]
     helper.startDetached()
+  }
+  // In the user's own default browser.
+  function openUrl(url) {
+    if (!url) return
+    Qt.openUrlExternally(url)
+    host.view = "rest"
   }
 
   readonly property bool thinking: busy && !text && !error
-  // A compact pill while it thinks, then wide enough for the answer.
-  readonly property int surfaceWidth: thinking ? 280 : 580
-  readonly property int surfacePadding: thinking ? 14 : 28
-  readonly property int surfaceRadius: 44
+  // A compact pill while it thinks, then wide enough for the answer. Google's
+  // search keeps the island's resting height while it loads, only wider.
+  readonly property bool searching: google && thinking
+  readonly property int surfaceWidth: searching ? 220 : thinking ? 280 : google ? 720 : 580
+  readonly property int surfacePadding: searching ? 0 : thinking ? 14 : 28
+  // Google's full answer takes the island's usual corners (0: the default);
+  // the compact pill and the AIs' answers keep Siri's rounder ones.
+  readonly property int surfaceRadius: google && !thinking ? 0 : 44
   HoverHandler { id: hover }
 
   ColumnLayout {
@@ -175,29 +299,167 @@ Item {
     anchors.right: parent.right
     spacing: 14
 
+
+    // Google: the search box stays on top; it takes you back to the
+    // launcher (click it, press "/", or just type). The question heads the
+    // answer, scrolling with it (see blockList).
+    Rectangle {
+      visible: answer.google && !answer.thinking
+      Layout.fillWidth: true
+      Layout.preferredHeight: 36
+      Layout.bottomMargin: 6
+      radius: 10
+      color: againMouse.containsMouse ? answer.host.theme.fill("strong") : answer.host.theme.card
+      Text {
+        id: againIcon
+        anchors.left: parent.left
+        anchors.leftMargin: 12
+        anchors.verticalCenter: parent.verticalCenter
+        text: "󰍉"
+        color: answer.host.theme.placeholder
+        font.family: answer.host.theme.fontFamily
+        font.pixelSize: answer.host.theme.px(15)
+      }
+      Text {
+        anchors.left: againIcon.right
+        anchors.leftMargin: 11
+        anchors.verticalCenter: parent.verticalCenter
+        text: "Search or ask"
+        color: answer.host.theme.placeholder
+        font.family: answer.host.theme.textFontFamily
+        font.pixelSize: answer.host.theme.px(14)
+      }
+      // The key that opens it.
+      Rectangle {
+        anchors.right: parent.right
+        anchors.rightMargin: 8
+        anchors.verticalCenter: parent.verticalCenter
+        width: 22
+        height: 22
+        radius: 6
+        color: "transparent"
+        border.width: 1
+        border.color: answer.host.theme.fill("stronger")
+        Text {
+          anchors.centerIn: parent
+          text: "/"
+          color: answer.host.theme.placeholder
+          font.family: answer.host.theme.textFontFamily
+          font.pixelSize: answer.host.theme.px(12)
+          font.weight: Font.Medium
+        }
+      }
+      MouseArea {
+        id: againMouse
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: Qt.IBeamCursor
+        onClicked: answer.searchAgain("")
+      }
+    }
+
     // Room for the dots (drawn over the layout, below) while it thinks.
     Item {
-      visible: answer.thinking
+      visible: answer.thinking && !answer.searching
       Layout.preferredWidth: dots.implicitWidth
       Layout.preferredHeight: dots.implicitHeight
       Layout.leftMargin: 2
     }
 
+    // Searching Google: three dots in the theme's text colour (white on a
+    // dark theme), pulsing in turn,
+    // at the island's resting height.
+    Item {
+      visible: answer.searching
+      Layout.fillWidth: true
+      Layout.preferredHeight: answer.host.clockHeight
+      Row {
+        anchors.centerIn: parent
+        spacing: 6
+        Repeater {
+          model: 3
+          delegate: Rectangle {
+            required property int index
+            width: 6
+            height: 6
+            radius: 3
+            color: answer.host.theme.text
+            opacity: 0.3
+            SequentialAnimation on opacity {
+              running: answer.searching && answer.active
+              loops: Animation.Infinite
+              PauseAnimation { duration: index * 160 }
+              NumberAnimation { to: 1; duration: 320; easing.type: Easing.OutQuad }
+              NumberAnimation { to: 0.3; duration: 320; easing.type: Easing.InQuad }
+              PauseAnimation { duration: (2 - index) * 160 + 200 }
+            }
+          }
+        }
+      }
+    }
+
     // The answer in large type, like Siri; it grows as words stream in.
     Flickable {
       id: scroller
-      OverlayScrollbar { flickable: scroller; parent: scroller; theme: answer.host.theme }
+      // Google's long answers: a thin, quiet bar that stays shown (it's for
+      // using, not just a hint), clear of the text (see the body's width).
+      OverlayScrollbar {
+        flickable: scroller; parent: scroller; theme: answer.host.theme
+        alwaysShown: answer.google
+        // A little air above and below, so it doesn't run into the ends.
+        anchors.topMargin: answer.google ? 4 : 0
+        anchors.bottomMargin: answer.google ? 4 : 0
+        restThickness: answer.google ? 3 : 6
+        engagedThickness: answer.google ? 5 : 9
+        restAlpha: answer.google ? 0.22 : 0.4
+      }
       opacity: answer.thinking ? 0 : 1
       visible: opacity > 0.01
       Behavior on opacity { id: opacityMotion; MotionAnimation { theme: answer.host.theme; pace: towards(opacityMotion.targetValue, answer.thinking ? "exit" : "fade"); curve: "fade" } }
       Layout.fillWidth: true
-      Layout.preferredHeight: Math.min(body.implicitHeight, 460)
-      contentHeight: body.implicitHeight
+      readonly property real shownHeight: blockList.visible ? blockList.implicitHeight : body.implicitHeight
+      // Google: reaching 14px left of the text, so the carousel's left arrow
+      // (half over its edge) isn't cut off; the text is moved back by `inset`.
+      readonly property real inset: answer.google ? 14 : 0
+      Layout.leftMargin: -inset
+      Layout.preferredHeight: Math.min(shownHeight, 460)
+      contentHeight: shownHeight
       clip: true
       boundsBehavior: Flickable.StopAtBounds
+      // Scrolling, the same for every input: a touchpad (pixel deltas)
+      // follows the fingers one to one, with no inertia of Qt's on top; a
+      // mouse wheel steps ~3 lines a notch, gliding, its notches adding up.
+      // Always inside the answer's bounds, on whole pixels. (A touchscreen
+      // still drags the Flickable itself.)
+      pixelAligned: true
+      flickDeceleration: 4000
+      maximumFlickVelocity: 3000
+      readonly property real maxY: Math.max(0, contentHeight - height)
+      function scrollTo(y) { contentY = Math.round(Math.max(0, Math.min(maxY, y))) }
+      NumberAnimation { id: wheelGlide; target: scroller; property: "contentY"; duration: 140; easing.type: Easing.OutCubic }
+      WheelHandler {
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        onWheel: function(event) {
+          scroller.cancelFlick()
+          if (event.pixelDelta.y !== 0) {
+            wheelGlide.stop()
+            scroller.scrollTo(scroller.contentY - event.pixelDelta.y)
+          } else if (event.angleDelta.y !== 0) {
+            var from = wheelGlide.running ? wheelGlide.to : scroller.contentY
+            wheelGlide.stop()
+            wheelGlide.to = Math.round(Math.max(0, Math.min(scroller.maxY, from - event.angleDelta.y / 120 * 72)))
+            wheelGlide.start()
+          }
+          event.accepted = true
+        }
+      }
       Text {
         id: body
-        width: scroller.width
+        visible: !blockList.visible
+        x: scroller.inset
+        // Google's answers keep a gutter for the scrollbar (always, so the
+        // text never rewraps when the bar comes and goes).
+        width: scroller.width - scroller.inset - answer.gutter
         // Plain text, like Siri; strip any Markdown the model slips in, and
         // Codex's web-search citation markers (wrapped in private-use
         // characters, e.g. "citeturn2search1").
@@ -209,9 +471,212 @@ Item {
         wrapMode: Text.Wrap
         color: answer.error ? answer.host.theme.urgent : answer.host.theme.text
         font.family: answer.host.theme.textFontFamily
-        font.pixelSize: answer.host.theme.size.title1
-        font.letterSpacing: answer.host.theme.tracking(answer.host.theme.textFontFamily, answer.host.theme.size.title1)
-        lineHeight: 1.1
+        // Google's overviews run long: smaller type than an AI's short answer.
+        readonly property int size: answer.google ? answer.host.theme.size.title3 : answer.host.theme.size.title1
+        font.pixelSize: size
+        font.letterSpacing: answer.host.theme.tracking(answer.host.theme.textFontFamily, size)
+        lineHeight: answer.google ? 1.2 : 1.1
+      }
+
+      // Google: block by block, like the search page: headings, paragraphs,
+      // bullets and code, each followed by a chip for its sources ("Wikipedia
+      // +2"), which opens the first of them.
+      Column {
+        id: blockList
+        visible: answer.google && answer.blocks.length > 0 && !answer.error
+        x: scroller.inset
+        width: scroller.width - scroller.inset - answer.gutter
+        spacing: 12
+        // The question, as the answer's title (scrolls with it).
+        Text {
+          visible: answer.question !== ""
+          width: blockList.width
+          bottomPadding: 8
+          text: answer.question
+          textFormat: Text.PlainText
+          wrapMode: Text.Wrap
+          color: answer.host.theme.text
+          font.family: answer.host.theme.textFontFamily
+          font.pixelSize: answer.host.theme.size.title1
+          font.weight: Font.DemiBold
+        }
+        Repeater {
+          model: answer.blocks
+          delegate: Column {
+            id: block
+            required property var modelData
+            readonly property var cites: modelData.cites || []
+            width: blockList.width
+            spacing: 6
+            readonly property string kind: modelData.kind
+            // Text, headings, list items (numbered, nested), quotes and code:
+            // one line of text, rich (bold, italics) when it has any.
+            Item {
+              visible: block.kind !== "table" && block.kind !== "image" && block.kind !== "products" && block.kind !== "places" && block.kind !== "map"
+              width: parent.width
+              height: visible ? blockText.implicitHeight : 0
+              // A quote's bar.
+              Rectangle {
+                visible: block.kind === "quote"
+                width: 3
+                height: parent.height
+                radius: 1.5
+                color: answer.host.theme.fill("stronger")
+              }
+              Text {
+                id: blockText
+                readonly property bool item: block.kind === "item"
+                readonly property string marker: item ? (block.modelData.marker || "•") + "  " : ""
+                readonly property bool rich: !!block.modelData.rich && block.kind !== "code"
+                width: parent.width
+                // Bold as semibold (a full bold glares on the island), inline
+                // code in monospace.
+                text: rich ? marker + block.modelData.rich
+                    .replace(/<b>/g, '<span style="font-weight:600">').replace(/<\/b>/g, "</span>")
+                    .replace(/<code>/g, '<span style="font-family:monospace">').replace(/<\/code>/g, "</span>")
+                  : marker + block.modelData.text
+                textFormat: rich ? Text.RichText : Text.PlainText
+                wrapMode: block.kind === "code" ? Text.WrapAnywhere : Text.Wrap
+                color: answer.host.theme.text
+                leftPadding: block.kind === "code" ? 14 : block.kind === "quote" ? 14 : item ? (block.modelData.level || 0) * 20 : 0
+                rightPadding: block.kind === "code" ? 14 : 0
+                // Headings get room above them, apart from what came before.
+                topPadding: block.kind === "heading" ? 10 : 0
+                font.family: answer.host.theme.textFontFamily
+                font.pixelSize: block.kind === "heading" ? answer.host.theme.size.title2
+                  : block.kind === "code" ? answer.host.theme.size.body : answer.host.theme.size.title3
+                font.weight: block.kind === "heading" ? Font.DemiBold : Font.Normal
+                font.italic: block.kind === "quote"
+                lineHeight: 1.2
+              }
+            }
+            // A picture inside the answer (a chart, a diagram), at the
+            // column's width at most, with rounded corners.
+            Item {
+              visible: block.kind === "image" && !!block.modelData.src
+              width: parent.width
+              height: visible ? Math.min(280, picture.implicitHeight > 0 ? picture.implicitHeight * Math.min(1, width / picture.implicitWidth) : 180) : 0
+              Image {
+                id: picture
+                anchors.fill: parent
+                source: block.modelData.src ? "file://" + block.modelData.src : ""
+                fillMode: Image.PreserveAspectFit
+                horizontalAlignment: Image.AlignLeft
+                asynchronous: true
+                smooth: true
+                sourceSize.width: Math.round(block.width * 2)
+              }
+            }
+            Rectangle {
+              visible: block.cites.length > 0
+              width: Math.min(citeLabel.implicitWidth + 18 + (citeIcon.visible ? 19 : 0), block.width)
+              height: 22
+              radius: 11
+              color: answer.host.theme.fill(citeMouse.containsMouse ? "strong" : "subtle")
+              ClippingRectangle {
+                id: citeIcon
+                readonly property string icon: block.cites.length ? answer.citeIconFor(block.cites[0]) : ""
+                visible: icon !== ""
+                x: 5
+                anchors.verticalCenter: parent.verticalCenter
+                width: visible ? 14 : 0
+                height: 14
+                radius: 7
+                color: answer.host.theme.solid("raised")
+                Image {
+                  anchors.fill: parent
+                  source: citeIcon.icon ? "file://" + citeIcon.icon : ""
+                  fillMode: Image.PreserveAspectCrop
+                  sourceSize.width: 64
+                  sourceSize.height: 64
+                  smooth: true
+                  mipmap: true
+                }
+              }
+              Text {
+                id: citeLabel
+                anchors.left: citeIcon.visible ? citeIcon.right : parent.left
+                anchors.leftMargin: citeIcon.visible ? 5 : 9
+                anchors.right: parent.right
+                anchors.rightMargin: 9
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                // "YouTube · RB Games linux" reads as its site, "YouTube".
+                text: block.cites.length ? String(block.cites[0].name).split(" · ")[0]
+                  + (block.cites.length > 1 ? "  +" + (block.cites.length - 1) : "") : ""
+                color: answer.host.theme.withAlpha(answer.host.theme.text, 0.8)
+                font.family: answer.host.theme.textFontFamily
+                font.pixelSize: answer.host.theme.size.subheadline
+              }
+              MouseArea {
+                id: citeMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: answer.openUrl(block.cites[0].href)
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Google: the answer's pictures, then Copy and the search in the
+    // browser (its sources are the chips under each block).
+    RowLayout {
+      visible: answer.google && !answer.busy && answer.searchUrl !== ""
+      Layout.fillWidth: true
+      Rectangle {
+        visible: answer.text !== ""
+        scale: googleCopyMouse.pressed ? 0.95 : 1
+        Behavior on scale { MotionAnimation { theme: answer.host.theme; pace: googleCopyMouse.pressed ? "press" : "standard" } }
+        implicitWidth: googleCopyLabel.implicitWidth + 28
+        implicitHeight: 30
+        radius: 15
+        color: answer.host.theme.fill(googleCopyMouse.containsMouse ? "stronger" : "raised")
+        Text {
+          id: googleCopyLabel
+          anchors.centerIn: parent
+          text: "Copy"
+          color: answer.host.theme.text
+          font.family: answer.host.theme.textFontFamily
+          font.pixelSize: answer.host.theme.size.callout
+          font.weight: Font.Medium
+        }
+        MouseArea {
+          id: googleCopyMouse
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onClicked: answer.copy()
+        }
+      }
+      Item { Layout.fillWidth: true }
+      Rectangle {
+        scale: openMouse.pressed ? 0.95 : 1
+        Behavior on scale { MotionAnimation { theme: answer.host.theme; pace: openMouse.pressed ? "press" : "standard" } }
+        implicitWidth: openLabel.implicitWidth + 28
+        implicitHeight: 30
+        radius: 15
+        color: answer.host.theme.fill(openMouse.containsMouse ? "stronger" : "strong")
+        Text {
+          id: openLabel
+          anchors.centerIn: parent
+          text: answer.blocked ? (verifier.running ? "Verifying…" : "Verify") : "Open in Google"
+          color: answer.host.theme.text
+          font.family: answer.host.theme.textFontFamily
+          font.pixelSize: answer.host.theme.size.callout
+          font.weight: Font.Medium
+        }
+        MouseArea {
+          id: openMouse
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onClicked: answer.blocked ? (verifier.running = true) : answer.openUrl(answer.searchUrl)
+        }
       }
     }
   }
@@ -224,7 +689,7 @@ Item {
     x: 2
     width: implicitWidth
     height: implicitHeight
-    opacity: answer.thinking ? 1 : 0
+    opacity: answer.thinking && !answer.searching ? 1 : 0
     visible: opacity > 0.01
     Behavior on opacity { id: opacityMotion2; MotionAnimation { theme: answer.host.theme; pace: towards(opacityMotion2.targetValue, answer.thinking ? "fade" : "exit"); curve: "fade" } }
     running: visible && answer.active
@@ -236,7 +701,8 @@ Item {
     anchors.right: parent.right
     anchors.bottom: parent.bottom
     anchors.bottomMargin: -4
-    visible: answer.text !== "" && opacity > 0.01
+    // Google's answer has its own Copy, beside Open in Google.
+    visible: !answer.google && answer.text !== "" && opacity > 0.01
     width: actions.implicitWidth + 24
     height: actions.implicitHeight + 12
     radius: height / 2

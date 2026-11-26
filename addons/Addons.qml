@@ -174,8 +174,8 @@ Item {
       ],
       description: "Answers questions from the app launcher on the island",
       options: [
-        { key: "with", label: "Ask with", detail: "Uses the command-line tool you're signed in to", type: "popup", default: "claude",
-          choices: [{ label: "Claude", value: "claude" }, { label: "Codex", value: "codex" }, { label: "Gemini", value: "gemini" }] },
+        { key: "with", label: "Ask with", detail: "Google needs nothing; the AIs use the tool you're signed in to", type: "popup", default: "google",
+          choices: [{ label: "Google (AI Overview)", value: "google" }, { label: "Claude", value: "claude" }, { label: "Codex", value: "codex" }, { label: "Gemini", value: "gemini" }] },
         { key: "geminiModel", label: "Gemini model", detail: "Faster answers, or more reasoning", type: "popup", default: "gemini-3.8-flash-low", visibleWith: "gemini",
           choices: [
             { label: "Gemini 3.8 Flash Low (Fastest)", value: "gemini-3.8-flash-low" },
