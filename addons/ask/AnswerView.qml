@@ -168,6 +168,12 @@ Item {
   // read on the island's background (a "theme" look can be any colour):
   // that one is moved toward the island's text colour, step by step, only
   // until it reads (WCAG's 3:1 for highlighted text), so it keeps its hue.
+  function readable(colour) {
+    var theme = host.theme, c = Qt.color(colour)
+    for (var k = 0; k < 12 && theme.contrastRatio(c, theme.background) < 3; k++)
+      c = Qt.tint(c, theme.withAlpha(theme.text, 0.15))
+    return c
+  }
   function readableColours(rich) {
     var theme = host.theme
     return String(rich).replace(/color:(#[0-9a-fA-F]{6})/g, function(all, hex) {
@@ -577,6 +583,7 @@ Item {
             CodeCard { answer: answerView; block: parent; width: parent.width }
             TableCard { answer: answerView; block: parent; width: parent.width }
             PlaceCards { answer: answerView; block: parent; width: parent.width }
+            MapBlock { answer: answerView; block: parent; width: parent.width }
             ProductShelf { answer: answerView; block: parent; width: parent.width }
             // A picture inside the answer (a chart, a diagram), at the
             // column's width at most, with rounded corners.
