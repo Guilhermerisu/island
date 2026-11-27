@@ -173,7 +173,9 @@ def fetch(src, limit):
                 data = r.read(limit + 1)
         else:
             return None
-    except (OSError, ValueError):
+    # Whatever goes wrong with one picture (a download cut short among them:
+    # http.client's IncompleteRead), only that one is missing.
+    except Exception:  # noqa: BLE001
         return None
     return data if 60 <= len(data) <= limit else None
 
@@ -186,6 +188,44 @@ def site_domain(source):
         if "." in host and " " not in host and "google." not in host:
             return host[4:] if host.startswith("www.") else host
     return ""
+
+
+PICTURE_KEYS = ("src", "img", "icon", "original")
+
+
+def pending(result):
+    """The answer so far, for the island to show while Google writes: its
+    pictures not fetched yet, each marked "pending" where it will be (so the
+    island keeps its place, at its size), the carousel's as many as it will
+    have."""
+    def mark_pictures(value):
+        if isinstance(value, dict):
+            return {k: ("pending" if v else "") if k in PICTURE_KEYS and isinstance(v, str) else mark_pictures(v)
+                    for k, v in value.items()}
+        if isinstance(value, list):
+            return [mark_pictures(v) for v in value]
+        return value
+    partial = mark_pictures({k: v for k, v in result.items() if k not in ("images", "loaded", "length", "done", "generating")})
+    partial["photos"] = ["pending"] * min(len(result.get("images") or []), PHOTOS)
+    partial["links"] = partial.get("links") or []
+    partial["state"] = "partial"
+    return partial
+
+
+def drop_unsaved(result):
+    """The answer with every picture that isn't a saved file emptied (and the
+    carousel's left out)."""
+    def walk(value):
+        if isinstance(value, dict):
+            return {k: (v if v.startswith("/") else "") if k in PICTURE_KEYS and isinstance(v, str) else walk(v)
+                    for k, v in value.items()}
+        if isinstance(value, list):
+            return [walk(v) for v in value]
+        return value
+    result = walk(result)
+    result["photos"] = [p for p in result.get("photos") or [] if isinstance(p, str) and p.startswith("/")]
+    result.pop("images", None)
+    return result
 
 
 def save_answer(query, result, light, account=None):
@@ -208,8 +248,28 @@ def save_answer(query, result, light, account=None):
             used[0] += len(data)
         return name
 
+    # Every picture the answer has, fetched side by side first (a dozen
+    # one after another took most of a second).
+    wanted = [(src, PICTURE_MAX) for src in result.get("images", [])[:PHOTOS]]
+    for block in result.get("blocks", []):
+        if block.get("kind") in ("map", "image"):
+            wanted.append((block.get("src"), PICTURE_MAX))
+        elif block.get("kind") == "generated":
+            wanted += [(block.get("src"), MADE_MAX), (block.get("original"), MADE_MAX)]
+        for item in block.get("items", []) if block.get("kind") in ("places", "products") else []:
+            wanted.append((item.get("img"), PICTURE_MAX))
+            wanted += [(photo.get("src"), PICTURE_MAX) for photo in item.get("photos") or []]
+        wanted += [(cite.get("icon"), ICON_MAX) for cite in block.get("cites") or []]
+    wanted += [(card.get("icon"), ICON_MAX) for card in result.get("links", [])]
+    wanted = list({(src, limit) for src, limit in wanted if src})
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        fetched = dict(zip(wanted, pool.map(lambda w: fetch(*w), wanted)))
+
+    def got(src, limit=PICTURE_MAX):
+        return fetched[(src, limit)] if (src, limit) in fetched else fetch(src, limit)
+
     def picture(src, limit=PICTURE_MAX):
-        return keep(src or "", fetch(src, limit))
+        return keep(src or "", got(src, limit))
 
     # The carousel's photos, as the page embeds them.
     result["photos"] = [p for p in (picture(src) for src in result.pop("images", [])[:PHOTOS]) if p]
@@ -222,7 +282,7 @@ def save_answer(query, result, light, account=None):
         if kind == "generated":
             # The page's embedded copy, or its linked original when that's
             # bigger (the embedded one is recompressed).
-            embedded, original = fetch(block.get("src"), MADE_MAX), fetch(block.pop("original", ""), MADE_MAX)
+            embedded, original = got(block.get("src"), MADE_MAX), got(block.pop("original", ""), MADE_MAX)
             best = original if original and (not embedded or len(original) > len(embedded)) else embedded
             block["src"] = keep(block.get("src") or "", best) if best else ""
             if not block["src"]:
@@ -347,7 +407,9 @@ def to_empty_workspace(GLib):
 def verify(query):
     """Google's "is this a person?" check, in a window of the island's own web
     view, for the user to answer. It closes once Google lets the search
-    through (after asking); the pass stays in the profile."""
+    through (after asking, or straight away if it no longer asks), and a
+    window closed on the search counts too: the island then searches again.
+    The pass stays in the profile."""
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("WebKit2", "4.1")
@@ -358,17 +420,22 @@ def verify(query):
     window.set_default_size(480, 680)
     window.add(view)
     window.connect("destroy", Gtk.main_quit)
-    seen = {"asked": False, "passed": False}
+    seen = {"passed": False}
+
+    def on_search(view_):
+        return urllib.parse.urlparse(view_.get_uri() or "").path == "/search"
 
     def on_load(view_, event):
-        path = urllib.parse.urlparse(view_.get_uri() or "").path
-        if path.startswith("/sorry"):
-            seen["asked"] = True
-        if event == WebKit2.LoadEvent.FINISHED and seen["asked"] and path == "/search" and not seen["passed"]:
+        if event == WebKit2.LoadEvent.FINISHED and on_search(view_) and not seen["passed"]:
             seen["passed"] = True
             window.destroy()
 
+    def on_close(window_, event):
+        seen["passed"] = seen["passed"] or on_search(view)
+        return False
+
     view.connect("load-changed", on_load)
+    window.connect("delete-event", on_close)
     view.load_uri(search_url(query or "google", ai=True))
     window.show_all()
     to_empty_workspace(GLib)
@@ -647,15 +714,13 @@ def main(argv):
     # Pages in the island's look (Google's code colours are made for it).
     Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", not light)
     view = WebKit2.WebView.new_with_context(webkit_context(WebKit2))
-    # Twice the density (page zoom 2 in a window twice as big, so the page
-    # keeps a desktop's width): pictures come as for a HiDPI screen.
-    view.set_zoom_level(2.0)
+    # A desktop's window (Google lays the answer out as on one).
     window = Gtk.OffscreenWindow()
-    window.set_default_size(2400, 1800)
+    window.set_default_size(1200, 900)
     window.add(view)
     window.show_all()
 
-    poll = {"shape": None, "still": 0, "waited": 0, "started": False, "last": None, "final": None, "making": False}
+    poll = {"shape": None, "still": 0, "waited": 0, "started": False, "last": None, "final": None, "making": False, "shown": None}
 
     # Settles the search once: the first outcome wins and the loop ends;
     # saving and printing come after it, never inside a poll's callback.
@@ -691,6 +756,7 @@ def main(argv):
         elif result.get("state") == "ok":
             if poll["shape"] is None:
                 mark("answer begun")
+                poll["begun"] = time.time()
             shape = (result.get("length"), len(result.get("sources") or []))
             poll["still"] = poll["still"] + 1 if shape == poll["shape"] else 0
             poll["shape"] = shape
@@ -702,6 +768,17 @@ def main(argv):
             if ((result.get("done") or shape[1] > 0) and poll["still"] >= 5) or poll["still"] >= 40:
                 mark("answer done")
                 finish(result)
+            # The answer so far, each time it grows (the island writes it out
+            # as it comes; its pictures come with the end). Not before its
+            # photos show on the page (a moment after its first words), or
+            # ~0.8s: they'd come in over the words, pushing them down.
+            elif result.get("images") or time.time() - poll["begun"] > 0.8:
+                partial = pending(result)
+                partial["url"] = url
+                text = json.dumps(partial, ensure_ascii=False, sort_keys=True)
+                if text != poll["shown"]:
+                    poll["shown"] = text
+                    emit(partial)
         elif result.get("loaded"):
             # ~12s after load with no answer begun: none (AI Mode can take 5s
             # or more to start one).
@@ -722,6 +799,10 @@ def main(argv):
             GLib.timeout_add(150, tick)
 
     def on_fail(view_, event, failing_uri, error):
+        # A load cut short by the next one (Google sending the page on, to its
+        # check, say) isn't a failure: the next one is read instead.
+        if error.matches(WebKit2.NetworkError.quark(), WebKit2.NetworkError.CANCELLED):
+            return False
         finish({"state": "error", "error": error.message})
         return True
 
@@ -745,6 +826,9 @@ def main(argv):
             save_answer(query, result, light, account)
         except Exception as e:  # noqa: BLE001
             print("[cache] %s" % e, file=sys.stderr, flush=True)
+            # Pictures not saved don't go out as addresses (the island shows
+            # files only): left out.
+            result = drop_unsaved(result)
     mark("answer sent")
     emit(result)
     return 0

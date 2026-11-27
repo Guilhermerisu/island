@@ -47,13 +47,11 @@ ListView {
     required property string modelData
     width: carousel.tileWidth
     height: carousel.height
-    Image {
+    Picture {
       id: picture
+      answer: carouselBox.answer
       anchors.fill: parent
-      source: "file://" + tile.modelData
-      fillMode: Image.PreserveAspectCrop
-      asynchronous: true
-      smooth: true
+      file: tile.modelData
       // Decoded at the size it's shown (twice, for sharp HiDPI), not
       // the photo's own: a large picture never sits in memory whole.
       sourceSize.width: Math.round(tile.width * 2)
@@ -68,7 +66,7 @@ ListView {
     glider.to = Math.max(0, Math.min(maxX, to))
     glider.start()
   }
-  NumberAnimation { id: glider; target: carousel; property: "contentX"; duration: 260; easing.type: Easing.OutCubic }
+  MotionAnimation { id: glider; target: carousel; property: "contentX"; theme: answer.host.theme; pace: "morph"; curve: "morph" }
 }
   // Arrows at the sides, as on Google's: a tile further each click,
   // shown only when there's more that way.

@@ -35,12 +35,13 @@ ListView {
       Row {
         spacing: 6
         width: parent.width
-        Image {
+        Picture {
+          answer: linkCards.answer
           visible: !!card.modelData.icon
           width: 14
           height: 14
           anchors.verticalCenter: parent.verticalCenter
-          source: card.modelData.icon ? "file://" + card.modelData.icon : ""
+          file: card.modelData.icon || ""
           fillMode: Image.PreserveAspectFit
           sourceSize.width: 28
           sourceSize.height: 28

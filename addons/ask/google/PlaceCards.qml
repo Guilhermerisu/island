@@ -8,6 +8,7 @@ import "../../../components"
 // address and Google's line about it, and its buttons: directions, website,
 // and phone (copied: a computer can't call). A click opens it on Google Maps.
 Column {
+  id: placeCards
   // The answer (see AnswerView) and the block it draws (an answer's block
   // delegate: its modelData and kind).
   required property var answer
@@ -66,7 +67,7 @@ Column {
             model: place.photos
             readonly property real maxX: Math.max(0, contentWidth - width)
             readonly property real step: placeStrip.tileWidth + spacing
-            NumberAnimation { id: placeGlider; target: placePhotos; property: "contentX"; duration: 260; easing.type: Easing.OutCubic }
+            MotionAnimation { id: placeGlider; target: placePhotos; property: "contentX"; theme: answer.host.theme; pace: "morph"; curve: "morph" }
             function glide(to) {
               placeGlider.stop()
               placeGlider.to = Math.max(0, Math.min(maxX, to))
@@ -76,12 +77,10 @@ Column {
               required property var modelData
               width: placeStrip.tileWidth
               height: placePhotos.height
-              Image {
+              Picture {
+                answer: placeCards.answer
                 anchors.fill: parent
-                source: modelData.src ? "file://" + modelData.src : ""
-                fillMode: Image.PreserveAspectCrop
-                asynchronous: true
-                smooth: true
+                file: modelData.src || ""
                 sourceSize.width: Math.round(parent.width * 2)
                 sourceSize.height: Math.round(parent.height * 2)
               }
@@ -159,12 +158,10 @@ Column {
           height: 72
           radius: 8
           color: answer.host.theme.fill("subtle")
-          Image {
+          Picture {
+            answer: placeCards.answer
             anchors.fill: parent
-            source: place.modelData.img ? "file://" + place.modelData.img : ""
-            fillMode: Image.PreserveAspectCrop
-            asynchronous: true
-            smooth: true
+            file: place.modelData.img || ""
             sourceSize.width: 144
             sourceSize.height: 144
           }

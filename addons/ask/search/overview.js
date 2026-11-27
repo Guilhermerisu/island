@@ -242,7 +242,10 @@
       if (COLOURS.test(label) && labels[k + 1] && !COLOURS.test(labels[k + 1])) return;
       legend.push({ label, colour: k > 0 && COLOURS.test(labels[k - 1]) ? labels[k - 1].toLowerCase() : "" });
     });
-    return { kind: "map", src: img(region.querySelector("img")), label: region.getAttribute("aria-label") || "", legend };
+    const pic = region.querySelector("img");
+    // Its shape, for the island to keep its place before the picture comes.
+    return { kind: "map", src: img(pic), w: pic ? pic.naturalWidth || pic.width : 0, h: pic ? pic.naturalHeight || pic.height : 0,
+             label: region.getAttribute("aria-label") || "", legend };
   };
 
   // A formula (MathML) as text: its structure kept (powers and indices as
@@ -440,7 +443,7 @@
     // A picture in the answer (a chart, a diagram): not the carousel's, a
     // source's or a chip's.
     if (n.tagName === "IMG") {
-      if (!n.closest("[data-im], [data-src-id], a[aria-label]") && size(n) >= 120 && img(n)) push({ kind: "image", src: img(n) });
+      if (!n.closest("[data-im], [data-src-id], a[aria-label]") && size(n) >= 120 && img(n)) push({ kind: "image", src: img(n), w: n.naturalWidth || n.width, h: n.naturalHeight || n.height });
       return;
     }
     // A table: its rows of cells (the header first, when it has one).
@@ -552,12 +555,10 @@
   while (tail > 0 && !(blocks[tail - 1].cites || []).length && /^(text|item)$/.test(blocks[tail - 1].kind)) tail--;
   const invite = blocks.findIndex((b, k) => k >= tail && isText(b) && /[:?]\s*$/.test(b.text));
   if (invite >= 0) blocks.length = invite;
-  const made = blocks.map(b => b.kind).lastIndexOf("generated");
-  if (made >= 0) {
-    let end = blocks.length;
-    while (end > made + 1 && !(blocks[end - 1].cites || []).length && /^(text|item)$/.test(blocks[end - 1].kind)) end--;
-    blocks.length = end;
-  }
+  // An image Google made (or is making) ends the answer: what follows it
+  // (questions about the style, the scene to try next) goes.
+  const made = blocks.map(b => b.kind === "generated" || b.kind === "making").lastIndexOf(true);
+  if (made >= 0) blocks.length = made + 1;
   const OFFER = /\b(posso|poderia|quer que eu|me (diga|informe|conte|fale|avise)|se quiser|se (você|voce) (me )?(disser|informar|contar|quiser)|gostaria que eu|i can|i could|let me know|tell me|would you like|if you'?d like|if you (tell|let) me|puedo|podr[ií]a|d[ií]me|si me (dices|indicas)|quieres que|si quieres|av[ií]same)\b/i;
   while (isText(blocks[blocks.length - 1]) && !(blocks[blocks.length - 1].cites || []).length && OFFER.test(blocks[blocks.length - 1].text)) blocks.pop();
   // Unless that's all Google said: no answer before it (a line or two, no

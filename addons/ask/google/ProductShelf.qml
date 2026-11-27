@@ -33,7 +33,7 @@ Item {
       shelfGlider.to = Math.max(0, Math.min(maxX, to))
       shelfGlider.start()
     }
-    NumberAnimation { id: shelfGlider; target: shelfList; property: "contentX"; duration: 260; easing.type: Easing.OutCubic }
+    MotionAnimation { id: shelfGlider; target: shelfList; property: "contentX"; theme: answer.host.theme; pace: "morph"; curve: "morph" }
     delegate: Rectangle {
       id: product
       required property var modelData
@@ -57,12 +57,10 @@ Item {
         height: Math.round(shelf.tileWidth * 0.75) - 16
         radius: 8
         color: answer.host.theme.fill("subtle")
-        Image {
+        Picture {
+          answer: shelf.answer
           anchors.fill: parent
-          source: product.modelData.img ? "file://" + product.modelData.img : ""
-          fillMode: Image.PreserveAspectCrop
-          asynchronous: true
-          smooth: true
+          file: product.modelData.img || ""
           sourceSize.width: Math.round(productPicture.width * 2)
           sourceSize.height: Math.round(productPicture.height * 2)
         }

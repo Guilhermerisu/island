@@ -7,6 +7,7 @@ import "../../../components"
 // The page has no link to the map, so a click opens the search on Google,
 // where it's the interactive one.
 Column {
+  id: mapBlock
   // The answer (see AnswerView) and the block it draws (an answer's block
   // delegate: its modelData and kind).
   required property var answer
@@ -18,16 +19,18 @@ Column {
     id: mapPicture
     readonly property bool lit: mapHover.hovered || mapMouse.containsMouse
     width: parent.width
-    height: block.kind === "map" ? Math.round(width * (mapImage.implicitHeight > 0 ? mapImage.implicitHeight / mapImage.implicitWidth : 0.4)) : 0
+    // By the map's shape as the page had it (known before the picture
+    // comes), else the picture's own.
+    readonly property real ratio: block.modelData.w > 0 && block.modelData.h > 0 ? block.modelData.h / block.modelData.w
+      : mapImage.implicitImageHeight > 0 ? mapImage.implicitImageHeight / mapImage.implicitImageWidth : 0.4
+    height: block.kind === "map" ? Math.round(width * ratio) : 0
     radius: 12
     color: answer.host.theme.fill("subtle")
-    Image {
+    Picture {
       id: mapImage
+      answer: mapBlock.answer
       anchors.fill: parent
-      source: block.kind === "map" && block.modelData.src ? "file://" + block.modelData.src : ""
-      fillMode: Image.PreserveAspectCrop
-      asynchronous: true
-      smooth: true
+      file: block.kind === "map" ? block.modelData.src || "" : ""
     }
     // Lit under the pointer, and the corner's "open" mark.
     Rectangle {

@@ -81,7 +81,6 @@ Item {
     }
   }
   Rectangle {
-    id: photoButton
     visible: account.ask.signedIn
     anchors.centerIn: parent
     width: 36
@@ -264,7 +263,6 @@ Item {
                   }
                 }
                 MouseArea {
-                  id: rowMouse
                   anchors.fill: parent
                   hoverEnabled: true
                   cursorShape: Qt.PointingHandCursor
@@ -310,7 +308,6 @@ Item {
             radius: 8
             color: actionMouse.containsMouse ? account.theme.fill("strong") : "transparent"
             Text {
-              id: actionGlyph
               x: 14
               anchors.verticalCenter: parent.verticalCenter
               text: action.modelData.glyph

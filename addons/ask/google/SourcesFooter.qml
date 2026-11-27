@@ -13,7 +13,8 @@ Item {
   signal opened()
   id: sourcesFooter
   // Only under an answer, not a notice (see AnswerView's notice).
-  visible: !answer.notice
+  // Under a finished answer (not a notice, nor one Google still writes).
+  visible: !answer.notice && !answer.streaming && answer.written
   // Sources: the answer's source cards, else the sites it cites.
   readonly property var sites: {
     var seen = {}, out = []
@@ -34,7 +35,16 @@ Item {
   // Clicked open: the sources listed under it.
   readonly property bool expanded: answer.sourcesOpen
   width: parent.width
-  height: visible ? 1 + 14 + 30 + (expanded ? 8 + sourceList.implicitHeight : 0) : 0
+  // The list opens and closes alike, slowly and evenly (easing in and out,
+  // at the island's motion speed; see revealTime), the answer above moving
+  // with it, its rows fading with it.
+  readonly property real listHeight: 8 + sourceList.implicitHeight
+  readonly property real openHeight: 1 + 14 + 30 + listHeight
+  readonly property int revealTime: answer.host.theme.scaled(380)
+  property real reveal: expanded ? listHeight : 0
+  Behavior on reveal { NumberAnimation { duration: sourcesFooter.revealTime; easing.type: Easing.InOutCubic } }
+  height: visible ? 1 + 14 + 30 + reveal : 0
+  clip: reveal > 0
   Rectangle {
     width: parent.width
     height: 1
@@ -101,13 +111,12 @@ Item {
               anchors.fill: parent
               radius: width / 2
               color: answer.host.theme.solid("raised")
-              Image {
+              Picture {
+                answer: sourcesFooter.answer
                 anchors.fill: parent
-                source: "file://" + modelData.icon
-                fillMode: Image.PreserveAspectCrop
+                file: modelData.icon || ""
                 sourceSize.width: 64
                 sourceSize.height: 64
-                smooth: true
                 mipmap: true
               }
             }
@@ -139,12 +148,13 @@ Item {
   // its page in the browser.
   Column {
     id: sourceList
-    visible: sourcesFooter.expanded
+    visible: sourcesFooter.reveal > 0
+    opacity: sourcesFooter.listHeight > 0 ? sourcesFooter.reveal / sourcesFooter.listHeight : 0
     y: 15 + 30 + 8
     width: parent.width
     spacing: 2
     Repeater {
-      model: sourcesFooter.expanded ? sourcesFooter.sites : []
+      model: sourcesFooter.sites
       delegate: Rectangle {
         id: sourceRow
         required property var modelData
@@ -162,14 +172,13 @@ Item {
           height: 20
           radius: 10
           color: answer.host.theme.solid("raised")
-          Image {
+          Picture {
+            answer: sourcesFooter.answer
             visible: !!sourceRow.modelData.icon
             anchors.fill: parent
-            source: sourceRow.modelData.icon ? "file://" + sourceRow.modelData.icon : ""
-            fillMode: Image.PreserveAspectCrop
+            file: sourceRow.modelData.icon || ""
             sourceSize.width: 28
             sourceSize.height: 28
-            smooth: true
           }
           Text {
             visible: !sourceRow.modelData.icon

@@ -67,7 +67,7 @@ Item {
   // make images"): a few short paragraphs, no sources, no citations, nothing
   // but text. A real answer always has more.
   readonly property bool brief: {
-    if (!google || !blocks.length || blocks.length > 3 || sources.length || links.length || images.length) return false
+    if (!google || streaming || !blocks.length || blocks.length > 3 || sources.length || links.length || images.length) return false
     var chars = 0
     for (var i = 0; i < blocks.length; i++) {
       var b = blocks[i]
@@ -76,6 +76,12 @@ Item {
     }
     return chars < 300
   }
+  // Google still writing: the answer so far shows, written out as it comes
+  // (see the blocks' typing), its pictures held in place until the end.
+  property bool streaming: false
+  // The block being written out (those before it are); past the last, all.
+  property int typingAt: 0
+  readonly property bool written: typingAt >= blockModel.count
   // The sources list under the answer, open or not; closed for each search.
   property bool sourcesOpen: false
 
@@ -194,13 +200,16 @@ Item {
     blocked = false
     needsSignin = false
     generating = false
+    streaming = false
+    blockModel.clear()
+    typingAt = 0
     generatingLabel = ""
     expandedImage = ""
     // A new search starts fresh: sources and the account menu closed, at the
     // top, carousel at its start.
     accountButton.menuOpen = false
     sourcesOpen = false
-    scroller.contentY = 0
+    scroller.scrollTo(0)
     photoCarousel.reset()
     if (!question || !provider) return
     busy = true
@@ -259,15 +268,6 @@ Item {
   }
   // A code block's language as it's written (see google/languages.js).
   function languageName(lang) { return Languages.name(lang) }
-  // A citation's icon: the source card's for the same site (fetched sharp,
-  // see overview.py), else the chip's own.
-  function citeIconFor(cite) {
-    if (!cite) return ""
-    var site = String(cite.name || "").split(" \u00b7 ")[0].toLowerCase()
-    for (var i = 0; i < sources.length; i++)
-      if (String(sources[i].site || sources[i].title || "").toLowerCase() === site && sources[i].icon) return sources[i].icon
-    return cite.icon || ""
-  }
   // The blocks as plain text (for Copy): items as bullets, code indented.
   function plainText(list) {
     return (list || []).map(function(b) {
@@ -285,15 +285,24 @@ Item {
       // (at the end, when Google hasn't placed it yet).
       var list = result.blocks || []
       if (!list.some(function(b) { return b.kind === "making" })) list = list.concat([{ kind: "making", text: "", cites: [] }])
-      blocks = list
+      setBlocks(list)
       generating = true
       generatingLabel = result.label || ""
       return
     }
     generating = false
+    if (result.state === "partial") {
+      setBlocks(result.blocks || [])
+      sources = (result.sources || []).filter(function(s) { return (s.link || s.href) && (s.site || s.title) })
+      images = result.photos || []
+      links = result.links || []
+      streaming = true
+      return
+    }
+    streaming = false
     if (result.state === "ok") {
       text = plainText(result.blocks)
-      blocks = result.blocks || []
+      setBlocks(result.blocks || [])
       sources = (result.sources || []).filter(function(s) { return (s.link || s.href) && (s.site || s.title) })
       // The carousel's pictures, saved by overview.py.
       images = result.photos || []
@@ -313,6 +322,59 @@ Item {
       error = String(result.error || "Couldn't search Google")
     }
     busy = false
+  }
+
+  // The blocks, kept in blockModel by changing only what changed (each a
+  // row of its JSON): blocks already shown stay as they are (their typing
+  // carries on), new ones join at the end.
+  ListModel { id: blockModel }
+  function setBlocks(list) {
+    blocks = list
+    for (var i = 0; i < list.length; i++) {
+      var json = JSON.stringify(list[i])
+      if (i >= blockModel.count) blockModel.append({ json: json })
+      else if (blockModel.get(i).json !== json) blockModel.setProperty(i, "json", json)
+    }
+    if (blockModel.count > list.length) blockModel.remove(list.length, blockModel.count - list.length)
+  }
+  // Typing: `html` cut after its first `count` letters (tags kept, those
+  // left open closed), its last few fading in, newest faintest.
+  readonly property int typingFade: 14
+  function typeOut(html, count) {
+    var out = "", seen = 0, open = [], i = 0
+    var ink = host.theme.text
+    while (i < html.length && seen < count) {
+      var c = html[i]
+      if (c === "<") {
+        var end = html.indexOf(">", i)
+        if (end < 0) break
+        var tag = html.slice(i, end + 1)
+        if (/^<\//.test(tag)) open.pop()
+        else if (!/\/>$/.test(tag) && !/^<br/i.test(tag)) open.push(tag.match(/^<(\w+)/)[1])
+        out += tag
+        i = end + 1
+        continue
+      }
+      var letter = c
+      if (c === "&") {
+        var semi = html.indexOf(";", i)
+        if (semi > i && semi - i < 10) letter = html.slice(i, semi + 1)
+      }
+      var age = count - seen
+      out += age <= typingFade
+        ? '<span style="color:rgba(' + Math.round(ink.r * 255) + "," + Math.round(ink.g * 255) + "," + Math.round(ink.b * 255) + "," + (age / typingFade).toFixed(2) + ')">' + letter + "</span>"
+        : letter
+      seen++
+      i += letter.length
+    }
+    while (open.length) out += "</" + open.pop() + ">"
+    return out
+  }
+  function letterCount(html) {
+    return String(html).replace(/<[^>]*>/g, "").replace(/&[^;\s]{1,8};/g, "x").length
+  }
+  function escaped(text) {
+    return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>")
   }
 
   function handle(line) {
@@ -432,7 +494,7 @@ Item {
     host.view = "rest"
   }
 
-  readonly property bool thinking: busy && !text && !error && !generating
+  readonly property bool thinking: busy && !text && !error && !generating && !streaming
   // While it thinks, the island at its resting height, only wider; then wide
   // enough for the answer.
   readonly property int surfaceWidth: thinking ? 220 : google ? 720 : 580
@@ -578,35 +640,22 @@ Item {
       contentHeight: shownHeight
       clip: true
       boundsBehavior: Flickable.StopAtBounds
-      NumberAnimation { id: revealSources; target: scroller; property: "contentY"; duration: 320; easing.type: Easing.OutCubic }
-      // Scrolling, the same for every input: a touchpad (pixel deltas)
-      // follows the fingers one to one, with no inertia of Qt's on top; a
-      // mouse wheel steps ~3 lines a notch, gliding, its notches adding up.
-      // Always inside the answer's bounds, on whole pixels. (A touchscreen
-      // still drags the Flickable itself.)
-      pixelAligned: true
-      flickDeceleration: 4000
-      maximumFlickVelocity: 3000
-      readonly property real maxY: Math.max(0, contentHeight - height)
-      function scrollTo(y) { contentY = Math.round(Math.max(0, Math.min(maxY, y))) }
-      NumberAnimation { id: wheelGlide; target: scroller; property: "contentY"; duration: 140; easing.type: Easing.OutCubic }
-      WheelHandler {
-        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-        onWheel: function(event) {
-          revealSources.stop()
-          scroller.cancelFlick()
-          if (event.pixelDelta.y !== 0) {
-            wheelGlide.stop()
-            scroller.scrollTo(scroller.contentY - event.pixelDelta.y)
-          } else if (event.angleDelta.y !== 0) {
-            var from = wheelGlide.running ? wheelGlide.to : scroller.contentY
-            wheelGlide.stop()
-            wheelGlide.to = Math.round(Math.max(0, Math.min(scroller.maxY, from - event.angleDelta.y / 120 * 72)))
-            wheelGlide.start()
-          }
-          event.accepted = true
-        }
+      // Along with the sources list opening: its time and curve.
+      NumberAnimation {
+        id: revealSources
+        target: scroller
+        property: "contentY"
+        duration: sourcesFooter.revealTime
+        easing.type: Easing.InOutCubic
+        function glideTo(y) { to = y; restart() }
       }
+      // Scrolled as Settings' pages are: Qt's own scrolling, latched to the
+      // answer (see WheelLatch) so a carousel or a code card passing under
+      // the pointer doesn't take the scroll mid-way.
+      WheelLatch { flickable: scroller; parent: scroller; handOffAtEnds: true }
+      readonly property real maxY: Math.max(0, contentHeight - height)
+      // Straight to a place (a new answer).
+      function scrollTo(y) { contentY = Math.max(0, Math.min(maxY, y)) }
       Text {
         id: body
         visible: !blockList.visible
@@ -657,13 +706,50 @@ Item {
         PhotoCarousel { id: photoCarousel; answer: answerView }
         QuickLinks { answer: answerView; width: blockList.width }
         Repeater {
-          model: answer.blocks
+          model: blockModel
           delegate: Column {
             id: block
-            required property var modelData
+            required property string json
+            readonly property var modelData: JSON.parse(json)
             readonly property var cites: modelData.cites || []
             width: blockList.width
             spacing: 6
+            // Arriving while Google writes: written out in turn, one block
+            // after another, letter by letter at a reading pace (a little
+            // quicker when Google gets well ahead), its last letters fading
+            // in; a block with no text of its own (a table, cards) fades in
+            // when its turn comes.
+            readonly property string html: !!modelData.rich && kind !== "code" ? modelData.rich
+                .replace(/<b>/g, '<span style="font-weight:600">').replace(/<\/b>/g, "</span>")
+                .replace(/<code>/g, '<span style="font-family:monospace">').replace(/<\/code>/g, "</span>")
+              : answer.escaped(modelData.text || "")
+            required property int index
+            readonly property bool written: /^(text|heading|item|quote|math)$/.test(kind)
+            readonly property int letters: written ? answer.letterCount(html) : 0
+            property real typed: 0
+            readonly property bool typing: typed < letters
+            // Its turn: the blocks before it written out.
+            readonly property bool turn: index <= answer.typingAt
+            function passOn() { if (turn && !typing && answer.typingAt === index) answer.typingAt = index + 1 }
+            onTypingChanged: passOn()
+            onTurnChanged: passOn()
+            // Whatever comes while searching (as Google writes, its end, a
+            // saved answer) is written out; only a block from before shows
+            // whole.
+            Component.onCompleted: {
+              typed = answer.busy ? 0 : letters
+              passOn()
+            }
+            visible: turn
+            opacity: turn ? 1 : 0
+            Behavior on opacity { enabled: answer.busy || block.typing; MotionAnimation { theme: answer.host.theme; pace: "standard"; curve: "fade" } }
+            FrameAnimation {
+              running: block.typing && block.turn && answer.active
+              onTriggered: {
+                var behind = block.letters - block.typed
+                block.typed = Math.min(block.letters, block.typed + Math.min(600, 120 + behind * 1.2) * Math.min(frameTime, 0.05))
+              }
+            }
             readonly property string kind: modelData.kind
             // Text, headings, list items (numbered, nested), quotes and code:
             // one line of text, rich (bold, italics) when it has any.
@@ -683,15 +769,13 @@ Item {
                 id: blockText
                 readonly property bool item: block.kind === "item"
                 readonly property string marker: item ? (block.modelData.marker || "•") + "  " : ""
-                readonly property bool rich: !!block.modelData.rich && block.kind !== "code"
                 width: parent.width
                 // Bold as semibold (a full bold glares on the island), inline
                 // code in monospace.
-                text: rich ? marker + block.modelData.rich
-                    .replace(/<b>/g, '<span style="font-weight:600">').replace(/<\/b>/g, "</span>")
-                    .replace(/<code>/g, '<span style="font-family:monospace">').replace(/<\/code>/g, "</span>")
-                  : marker + block.modelData.text
-                textFormat: rich ? Text.RichText : Text.PlainText
+                // Rich throughout (plain text escaped), so the typing and the
+                // end lay out alike.
+                text: answer.escaped(marker).replace(/ /g, "&nbsp;") + (block.typing ? answer.typeOut(block.html, Math.floor(block.typed)) : block.html)
+                textFormat: Text.RichText
                 wrapMode: block.kind === "code" ? Text.WrapAnywhere : Text.Wrap
                 color: answer.host.theme.text
                 leftPadding: block.kind === "code" ? 14 : block.kind === "quote" ? 14 : item ? (block.modelData.level || 0) * 20 : 0
@@ -729,49 +813,34 @@ Item {
             // column's width at most, with rounded corners.
             Item {
               visible: block.kind === "image" && !!block.modelData.src
-              width: parent.width
-              height: visible ? Math.min(280, picture.implicitHeight > 0 ? picture.implicitHeight * Math.min(1, width / picture.implicitWidth) : 180) : 0
-              Image {
+              // Its shape as the page had it (known before the picture
+              // comes), the picture's own otherwise.
+              readonly property real pw: block.modelData.w > 0 ? block.modelData.w : picture.implicitImageWidth
+              readonly property real ph: block.modelData.h > 0 ? block.modelData.h : picture.implicitImageHeight
+              width: pw > 0 ? Math.min(parent.width, pw * Math.min(1, 280 / ph)) : parent.width
+              height: visible ? (ph > 0 ? Math.min(280, ph * Math.min(1, parent.width / pw)) : 180) : 0
+              Picture {
                 id: picture
+                answer: answerView
                 anchors.fill: parent
-                source: block.modelData.src ? "file://" + block.modelData.src : ""
+                file: block.modelData.src || ""
                 fillMode: Image.PreserveAspectFit
-                horizontalAlignment: Image.AlignLeft
-                asynchronous: true
-                smooth: true
                 sourceSize.width: Math.round(block.width * 2)
               }
             }
             Rectangle {
               visible: block.cites.length > 0
-              width: Math.min(citeLabel.implicitWidth + 18 + (citeIcon.visible ? 19 : 0), block.width)
+              // Once its text is written out.
+              opacity: block.typing ? 0 : 1
+              Behavior on opacity { MotionAnimation { theme: answer.host.theme; pace: "standard"; curve: "fade" } }
+              width: Math.min(citeLabel.implicitWidth + 18, block.width)
               height: 22
               radius: 11
               color: answer.host.theme.fill(citeMouse.containsMouse ? "strong" : "subtle")
-              ClippingRectangle {
-                id: citeIcon
-                readonly property string icon: block.cites.length ? answer.citeIconFor(block.cites[0]) : ""
-                visible: icon !== ""
-                x: 5
-                anchors.verticalCenter: parent.verticalCenter
-                width: visible ? 14 : 0
-                height: 14
-                radius: 7
-                color: answer.host.theme.solid("raised")
-                Image {
-                  anchors.fill: parent
-                  source: citeIcon.icon ? "file://" + citeIcon.icon : ""
-                  fillMode: Image.PreserveAspectCrop
-                  sourceSize.width: 64
-                  sourceSize.height: 64
-                  smooth: true
-                  mipmap: true
-                }
-              }
               Text {
                 id: citeLabel
-                anchors.left: citeIcon.visible ? citeIcon.right : parent.left
-                anchors.leftMargin: citeIcon.visible ? 5 : 9
+                anchors.left: parent.left
+                anchors.leftMargin: 9
                 anchors.right: parent.right
                 anchors.rightMargin: 9
                 anchors.top: parent.top
@@ -796,11 +865,17 @@ Item {
           }
         }
         SourcesFooter {
+          id: sourcesFooter
           answer: answerView
           width: blockList.width
+          // Opened, the list comes into view: down to its end, but never
+          // past the footer's top reaching the answer's (a long list then
+          // scrolls on from there, its "sources" button still in view).
           onOpened: Qt.callLater(function() {
-            revealSources.to = Math.max(0, scroller.contentHeight - scroller.height)
-            revealSources.restart()
+            // (Where the list will end, open: it grows meanwhile.)
+            var top = sourcesFooter.mapToItem(scroller.contentItem, 0, 0).y
+            var end = scroller.contentHeight - sourcesFooter.height + sourcesFooter.openHeight - scroller.height
+            revealSources.glideTo(Math.max(scroller.contentY, Math.min(end, top)))
           })
         }
       }
@@ -811,7 +886,7 @@ Item {
     RowLayout {
       // Not under an image Google made (it has its own download), nor under a
       // short note; a sign-in or Google's check keep their button here.
-      visible: answer.google && !answer.busy && answer.searchUrl !== "" && !answer.madeImage
+      visible: answer.google && !answer.busy && answer.written && answer.searchUrl !== "" && !answer.madeImage
         && (!answer.brief || answer.needsSignin || answer.blocked)
       Layout.fillWidth: true
       Rectangle {

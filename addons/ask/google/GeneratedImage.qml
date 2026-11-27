@@ -21,12 +21,10 @@ ClippingRectangle {
   height: visible ? Math.round(width / aspect) : 0
   radius: 14
   color: answer.host.theme.fill("subtle")
-  Image {
+  Picture {
+    answer: made.answer
     anchors.fill: parent
-    source: made.visible ? "file://" + made.block.modelData.src : ""
-    fillMode: Image.PreserveAspectCrop
-    asynchronous: true
-    smooth: true
+    file: made.visible ? made.block.modelData.src || "" : ""
     // Decoded at the card's size by the image decoder's own (good) scaling,
     // sharper than scaling the full picture down on screen; the large view
     // shows it whole.
@@ -38,11 +36,11 @@ ClippingRectangle {
     anchors.fill: parent
     hoverEnabled: true
     cursorShape: Qt.PointingHandCursor
-    onClicked: made.answer.expandedImage = made.block.modelData.src
+    onClicked: if (made.block.modelData.src !== "pending") made.answer.expandedImage = made.block.modelData.src
   }
   DownloadButton {
     answer: made.answer
-    file: made.visible ? made.block.modelData.src : ""
+    file: made.visible && made.block.modelData.src !== "pending" ? made.block.modelData.src : ""
     onPicture: true
     anchors.right: parent.right
     anchors.bottom: parent.bottom
