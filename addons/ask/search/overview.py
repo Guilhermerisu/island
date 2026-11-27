@@ -5,16 +5,21 @@ JavaScript), so the search is loaded in WebKitGTK, the web engine Omarchy
 already ships (Aether uses it), drawn offscreen: no window ever opens, and no
 browser is driven by automation. overview.js reads the answer off the page;
 the same search is one click away in the user's own browser, at "url".
+Every page goes out by one address (see one_address_proxy).
 
-  overview.py [--light|--dark] "question"
+  overview.py [--account N] [--light|--dark] "question"
       prints the result as one line of JSON:
       {state, blocks, sources, links, photos, url}
-      While Google makes an image, a line {"state": "generating", "label",
-      "blocks"} comes first: just a "making" block, where the image will be.
+      As one of the profile's accounts (its index, Google's authuser), in
+      the island's look. While Google writes, lines {"state": "partial", …}
+      come first: the answer so far, its pictures "pending" where they'll
+      be. While Google makes an image, a line {"state": "generating",
+      "label", "blocks"}: just a "making" block, where the image will be.
       state: "ok", "none" (no AI answer for this search), "blocked" (Google
       asked for a captcha), "signin" (this needs a Google account, as making
       images does: Google's words in "message"), "missing" (WebKitGTK isn't
-      installed), "error"
+      installed), "offline" (no internet connection), "unreadable" (Google
+      answered, but its page has changed beyond what this reads), "error"
   overview.py --signin "question"
       Google's account chooser, in a window, for the island's profile (searches stay
       signed out until someone signs in here); prints {"state": "signed-in"}
@@ -32,11 +37,10 @@ the same search is one click away in the user's own browser, at "url".
       signing in to it again brings it back)
   overview.py --signout
       signs every account out of the island's profile
-  overview.py --account N "question"
-      searches as the profile's Nth signed-in account (Google's authuser)
-  overview.py --verify "question"
-      shows Google's check in a window for the user to answer, and prints
-      {"state": "verified"} once it lets the search through
+  overview.py --verify [--account N] [--light|--dark] "question"
+      Google's check: hidden unless Google asks it (then in a window for
+      the user to answer); let through, prints {"state": "verified"}, then
+      the answer, as a search does
 
 ISLAND_SEARCH_DEBUG=1 prints timings to stderr.
 """
@@ -150,7 +154,9 @@ def cached(query, light, account=None):
     try:
         if time.time() - os.path.getmtime(path) <= CACHE_TTL:
             with open(path, encoding="utf-8") as f:
-                return json.load(f)
+                answer = json.load(f)
+            answer["cached"] = True
+            return answer
     except (OSError, ValueError):
         pass
     return None
@@ -192,6 +198,60 @@ def site_domain(source):
 
 PICTURE_KEYS = ("src", "img", "icon", "original")
 
+# Waits for the carousel's photos: every tile set out holding one, or none
+# new for ~1s once some are in; ~4s at most (see await_photos).
+PHOTOS_SCRIPT = """
+const tiles = Math.max(document.querySelectorAll("[data-is-server-presized-tile]").length, document.querySelectorAll("[data-im]").length);
+const loaded = () => [...document.querySelectorAll("[data-im] img")].filter(i => i.naturalWidth >= 120).length;
+let seen = loaded(), quiet = 0;
+for (let t = 0; t < 40 && seen < tiles && !(seen > 0 && quiet >= 10); t++) {
+  await new Promise(r => setTimeout(r, 100));
+  const now = loaded();
+  quiet = now === seen ? quiet + 1 : 0;
+  seen = now;
+}
+return seen;
+"""
+
+# The answer's map, put together from its tiles (see sharpen_map): a JPEG's
+# data: URI, or "" (no map, or its tiles not all in within ~2.5s: a tile
+# still loading has no picture yet, so the map must be covered whole).
+MAP_SCRIPT = """
+const region = document.querySelector('[data-artifact-type="map"]');
+if (!region) return "";
+region.scrollIntoView({block: "center"});
+const tiles = () => [...region.querySelectorAll("img")]
+  .filter(i => /^blob:/.test(i.currentSrc || i.src || "") && i.complete && i.naturalWidth > 0 && i.getBoundingClientRect().width > 0);
+// Every point of the map, its last row and column too (the edges a step
+// can pass over), on some tile.
+const steps = (from, to) => { const out = []; for (let v = from + 2; v < to - 2; v += 24) out.push(v); out.push(to - 2); return out; };
+const covered = () => {
+  const f = region.getBoundingClientRect(), boxes = tiles().map(i => i.getBoundingClientRect());
+  for (const x of steps(f.left, f.right))
+    for (const y of steps(f.top, f.bottom))
+      if (!boxes.some(b => x >= b.left && x <= b.right && y >= b.top && y <= b.bottom)) return false;
+  return boxes.length > 0;
+};
+for (let t = 0; t < 25 && !covered(); t++)
+  await new Promise(r => setTimeout(r, 100));
+if (!covered()) return "";
+const shown = tiles();
+// The map's frame, rounded in to whole pixels (a fraction left over draws
+// as an empty line at its edge).
+const f = region.getBoundingClientRect();
+const frame = { x: Math.ceil(f.left), y: Math.ceil(f.top), width: Math.floor(f.right) - Math.ceil(f.left), height: Math.floor(f.bottom) - Math.ceil(f.top) };
+const scale = Math.max(...shown.map(i => i.naturalWidth / i.getBoundingClientRect().width));
+const canvas = document.createElement("canvas");
+canvas.width = Math.round(frame.width * scale);
+canvas.height = Math.round(frame.height * scale);
+const g = canvas.getContext("2d");
+for (const i of shown) {
+  const b = i.getBoundingClientRect();
+  g.drawImage(i, (b.x - frame.x) * scale, (b.y - frame.y) * scale, b.width * scale, b.height * scale);
+}
+try { return canvas.toDataURL("image/jpeg", 0.92); } catch (e) { return ""; }
+"""
+
 
 def pending(result):
     """The answer so far, for the island to show while Google writes: its
@@ -205,8 +265,8 @@ def pending(result):
         if isinstance(value, list):
             return [mark_pictures(v) for v in value]
         return value
-    partial = mark_pictures({k: v for k, v in result.items() if k not in ("images", "loaded", "length", "done", "generating")})
-    partial["photos"] = ["pending"] * min(len(result.get("images") or []), PHOTOS)
+    partial = mark_pictures({k: v for k, v in result.items() if k not in ("images", "imageSlots", "loaded", "length", "done", "generating")})
+    partial["photos"] = ["pending"] * min(max(len(result.get("images") or []), result.get("imageSlots") or 0), PHOTOS)
     partial["links"] = partial.get("links") or []
     partial["state"] = "partial"
     return partial
@@ -359,6 +419,109 @@ def only_search():
     return lock
 
 
+def one_address_proxy():
+    """A proxy in this process, for its web views, that only connects out by
+    IPv4 (by IPv6 on a network without it). Google's pass after its check
+    holds for the address it was answered from; on a network with both,
+    WebKit picks either for each connection, so a search right after could
+    go out by the other and be stopped again. HTTPS passes through it
+    sealed, as it would any proxy: it only picks the address. Returns its
+    port (started once)."""
+    if getattr(one_address_proxy, "port", None):
+        return one_address_proxy.port
+    import select
+    import socket
+    import threading
+
+    def connect(host, port):
+        for family in (socket.AF_INET, socket.AF_INET6):
+            try:
+                info = socket.getaddrinfo(host, port, family, socket.SOCK_STREAM)
+            except OSError:
+                continue
+            for *_, addr in info:
+                try:
+                    return socket.create_connection(addr[:2], timeout=10)
+                except OSError:
+                    continue
+        return None
+
+    def pipe(a, b):
+        """Passes bytes both ways until either side closes."""
+        socks = [a, b]
+        try:
+            while True:
+                ready, _, _ = select.select(socks, [], [], 60)
+                if not ready:
+                    return
+                for sock in ready:
+                    data = sock.recv(65536)
+                    if not data:
+                        return
+                    (b if sock is a else a).sendall(data)
+        except OSError:
+            return
+
+    def serve(client):
+        upstream = None
+        try:
+            head = b""
+            while b"\r\n\r\n" not in head and len(head) < 65536:
+                chunk = client.recv(4096)
+                if not chunk:
+                    return
+                head += chunk
+            line = head.split(b"\r\n", 1)[0].decode("latin-1")
+            method, target = line.split(" ")[:2]
+            if method == "CONNECT":
+                # HTTPS: a tunnel to host:port, sealed end to end.
+                host, _, port = target.rpartition(":")
+                upstream = connect(host.strip("[]"), int(port or 443))
+                if not upstream:
+                    client.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+                    return
+                client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                rest = head.split(b"\r\n\r\n", 1)[1]
+                if rest:
+                    upstream.sendall(rest)
+            else:
+                # Plain HTTP: the request passed on as the site would get it.
+                where = urllib.parse.urlsplit(target)
+                upstream = connect(where.hostname, where.port or 80)
+                if not upstream:
+                    client.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+                    return
+                path = (where.path or "/") + ("?" + where.query if where.query else "")
+                upstream.sendall(head.replace(target.encode("latin-1"), path.encode("latin-1"), 1))
+            upstream.settimeout(None)
+            client.settimeout(None)
+            pipe(client, upstream)
+        except (OSError, ValueError):
+            pass
+        finally:
+            for sock in (client, upstream):
+                if sock:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.bind(("127.0.0.1", 0))
+    server.listen(64)
+
+    def accept():
+        while True:
+            try:
+                client, _ = server.accept()
+            except OSError:
+                return
+            threading.Thread(target=serve, args=(client,), daemon=True).start()
+    threading.Thread(target=accept, daemon=True).start()
+    one_address_proxy.port = server.getsockname()[1]
+    return one_address_proxy.port
+
+
 def webkit_context(WebKit2):
     """A profile of the island's own that keeps its cookies between searches,
     like any browser coming back to a site (a brand-new visitor every time
@@ -368,6 +531,9 @@ def webkit_context(WebKit2):
     os.makedirs(profile, mode=0o700, exist_ok=True)
     data = WebKit2.WebsiteDataManager(base_data_directory=profile, base_cache_directory=os.path.join(profile, "cache"))
     data.get_cookie_manager().set_persistent_storage(os.path.join(profile, "cookies.sqlite"), WebKit2.CookiePersistentStorage.SQLITE)
+    # Out by one address only (see one_address_proxy).
+    data.set_network_proxy_settings(WebKit2.NetworkProxyMode.CUSTOM,
+                                    WebKit2.NetworkProxySettings.new("http://127.0.0.1:%d" % one_address_proxy(), None))
     context = WebKit2.WebContext(website_data_manager=data)
     context.set_cache_model(WebKit2.CacheModel.DOCUMENT_VIEWER)
     return context
@@ -404,44 +570,144 @@ def to_empty_workspace(GLib):
     GLib.timeout_add(100, look)
 
 
-def verify(query):
-    """Google's "is this a person?" check, in a window of the island's own web
-    view, for the user to answer. It closes once Google lets the search
-    through (after asking, or straight away if it no longer asks), and a
-    window closed on the search counts too: the island then searches again.
-    The pass stays in the profile."""
+def verify(query, light=False, account=None):
+    """Google's "is this a person?" check. The search opens hidden first:
+    let through at once (no check asked), that's it, unseen; on Google's
+    check (or nowhere after a while), the same page moves into a window on
+    its own workspace, for the user to answer. Let through (a window closed
+    on the search counts too), it prints {"state": "verified"} and reads the
+    answer itself, as a search does, in that page (Google's pass holds for
+    the address it was answered from: see one_address_proxy)."""
+    # Offscreen, as the searches (see main): drawn in software.
+    os.environ.setdefault("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
+    os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("WebKit2", "4.1")
     from gi.repository import GLib, Gtk, WebKit2
 
+    Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", not light)
     view = WebKit2.WebView.new_with_context(webkit_context(WebKit2))
-    window = Gtk.Window(title="Island — Google verification")
-    window.set_default_size(480, 680)
-    window.add(view)
-    window.connect("destroy", Gtk.main_quit)
-    seen = {"passed": False}
+    hidden = Gtk.OffscreenWindow()
+    hidden.set_default_size(1200, 900)
+    hidden.add(view)
+    hidden.show_all()
+    seen = {"passed": False, "window": None, "retried": False}
 
     def on_search(view_):
         return urllib.parse.urlparse(view_.get_uri() or "").path == "/search"
 
+    def show():
+        """The page, as it is, in a window for the user."""
+        if seen["window"] or seen["passed"]:
+            return False
+        window = Gtk.Window(title="Island — Google verification")
+        window.set_default_size(480, 680)
+        window.connect("destroy", Gtk.main_quit)
+        window.connect("delete-event", on_close)
+        hidden.remove(view)
+        window.add(view)
+        window.show_all()
+        to_empty_workspace(GLib)
+        seen["window"] = window
+        return False
+
+    def finish():
+        seen["passed"] = True
+        # The page is kept (for the answer): out of the window first.
+        if seen["window"]:
+            seen["window"].remove(view)
+            seen["window"].destroy()
+        else:
+            Gtk.main_quit()
+
+    # On the search, Google can still send the page on to its check a moment
+    # later: let through only once it's stayed there a while.
+    def stayed():
+        if not seen["passed"] and on_search(view):
+            finish()
+        return False
+
+    # Google's "try again later" with no check to answer: its pass is held
+    # for another address (answered before by IPv6, say, now out by IPv4).
+    # That pass alone (no account, nothing else) is dropped, and the search
+    # tried again: Google then asks its check. Still nothing to answer: the
+    # window closes (the island shows its notice again).
+    def no_check():
+        if seen["retried"]:
+            if seen["window"]:
+                seen["window"].destroy()
+            else:
+                Gtk.main_quit()
+            return
+        seen["retried"] = True
+        cookies = view.get_context().get_website_data_manager().get_cookie_manager()
+
+        def got(manager, task):
+            try:
+                found = manager.get_cookies_finish(task)
+            except GLib.Error:
+                found = []
+            passes = [c for c in found if c.get_name() == "GOOGLE_ABUSE_EXEMPTION"]
+            left = [len(passes)]
+
+            def deleted(manager_, task_):
+                try:
+                    manager_.delete_cookie_finish(task_)
+                except GLib.Error:
+                    pass
+                left[0] -= 1
+                if left[0] <= 0:
+                    view.load_uri(url)
+            for c in passes:
+                manager.delete_cookie(c, None, deleted)
+            if not passes:
+                view.load_uri(url)
+        cookies.get_cookies("https://www.google.com/", None, got)
+
+    def on_sorry(view_):
+        def checked(view__, task):
+            try:
+                asks = view__.evaluate_javascript_finish(task).to_boolean()
+            except GLib.Error:
+                asks = True
+            if asks:
+                show()
+            else:
+                no_check()
+        view_.evaluate_javascript("!!document.querySelector('form, iframe, .g-recaptcha, #recaptcha')", -1, None, None, None, checked)
+
     def on_load(view_, event):
-        if event == WebKit2.LoadEvent.FINISHED and on_search(view_) and not seen["passed"]:
-            seen["passed"] = True
-            window.destroy()
+        if event != WebKit2.LoadEvent.FINISHED or seen["passed"]:
+            return
+        path = urllib.parse.urlparse(view_.get_uri() or "").path
+        if path == "/search":
+            # Back from the check the user answered: through, at once.
+            # Hidden (no check asked yet): only once it's stayed a while.
+            if seen["window"]:
+                finish()
+            else:
+                GLib.timeout_add(3500, stayed)
+        elif path.startswith("/sorry"):
+            on_sorry(view_)
 
     def on_close(window_, event):
-        seen["passed"] = seen["passed"] or on_search(view)
+        if not seen["passed"] and on_search(view):
+            seen["passed"] = True
+            window_.remove(view)
         return False
 
     view.connect("load-changed", on_load)
-    window.connect("delete-event", on_close)
-    view.load_uri(search_url(query or "google", ai=True))
-    window.show_all()
-    to_empty_workspace(GLib)
+    url = search_url(query or "google", ai=True, account=account)
+    view.load_uri(url)
+    GLib.timeout_add_seconds(20, show)
     Gtk.main()
-    emit({"state": "verified" if seen["passed"] else "closed"})
-    return 0
+    if not seen["passed"]:
+        emit({"state": "closed"})
+        return 0
+    emit({"state": "verified"})
+    view.disconnect_by_func(on_load)
+    return read_answer(query, light, account, search_url(query), view=view)
 
 
 def offscreen_page(url, script, wait=8):
@@ -656,10 +922,226 @@ def sign_in(query, email=""):
     return 0
 
 
+def read_answer(query, light, account, url, view=None):
+    """Reads the AI Mode answer to `query` off Google, printing it as it's
+    written (see pending) and then whole, its pictures saved (see
+    save_answer). In a new hidden page, or in `view` (see verify: the page
+    just let through, the search loaded in it again)."""
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("WebKit2", "4.1")
+    from gi.repository import GLib, Gtk, WebKit2
+
+    with open(os.path.join(HERE, "overview.js"), encoding="utf-8") as f:
+        script = ("location.pathname.startsWith('/sorry') ? JSON.stringify({state: 'blocked'}) : "
+                  + f.read().strip().rstrip(";"))
+
+    # Pages in the island's look (Google's code colours are made for it).
+    Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", not light)
+    # A desktop's window (Google lays the answer out as on one); a page
+    # already open (see verify) moves into it.
+    window = Gtk.OffscreenWindow()
+    window.set_default_size(1200, 900)
+    if view is None:
+        view = WebKit2.WebView.new_with_context(webkit_context(WebKit2))
+    elif view.get_parent():
+        view.get_parent().remove(view)
+    window.add(view)
+    window.show_all()
+
+    poll = {"shape": None, "still": 0, "waited": 0, "started": False, "last": None, "final": None, "making": False, "shown": None}
+
+    # Settles the search once: the first outcome wins and the loop ends;
+    # saving and printing come after it, never inside a poll's callback.
+    def finish(result):
+        if poll["final"] is None:
+            poll["final"] = result or {"state": "none"}
+            if poll["final"].get("imageSlots"):
+                await_photos()
+            else:
+                last_touches()
+        return False
+
+    def last_touches():
+        if any(b.get("kind") == "map" for b in poll["final"].get("blocks") or []):
+            sharpen_map()
+        else:
+            Gtk.main_quit()
+
+    # The carousel's photos: Google sets out their tiles with the words and
+    # fills them a moment later (after the words can be all there). Given
+    # until they're in (see PHOTOS_SCRIPT), then the answer's read again,
+    # with them.
+    def await_photos():
+        def reread(view_, task):
+            try:
+                again = json.loads(view_.evaluate_javascript_finish(task).to_string())
+                if again.get("state") == "ok":
+                    poll["final"] = again
+            except (GLib.Error, ValueError):
+                pass
+            last_touches()
+
+        def waited(view_, task):
+            try:
+                view_.call_async_javascript_function_finish(task)
+            except GLib.Error:
+                pass
+            view_.evaluate_javascript(script, -1, None, None, None, reread)
+        view.call_async_javascript_function(PHOTOS_SCRIPT, -1, None, None, None, None, waited)
+        # Never held up by it: the answer goes as it was read.
+        GLib.timeout_add(6000, lambda: Gtk.main_quit() or False)
+
+    # The map, sharp: the page draws it from tiles at twice the density it
+    # shows them (pins and labels in them), at blob: addresses only it can
+    # read. Brought into view (tiles load as they're seen), given a moment
+    # to cover it, then put together here, at their density.
+    def sharpen_map():
+        def done(view_, task):
+            try:
+                drawn = view_.call_async_javascript_function_finish(task).to_string()
+            except GLib.Error:
+                drawn = ""
+            if drawn.startswith("data:image/"):
+                for block in poll["final"].get("blocks") or []:
+                    if block.get("kind") == "map":
+                        block["src"] = drawn
+                        break
+            mark("map %s" % ("sharp" if drawn.startswith("data:") else "as the page has it"))
+            Gtk.main_quit()
+        view.call_async_javascript_function(MAP_SCRIPT, -1, None, None, None, None, done)
+        # Never held up by it: the answer goes with the page's map.
+        GLib.timeout_add(4000, lambda: Gtk.main_quit() or False)
+
+    def read(view_, task):
+        if poll["final"] is not None:
+            return
+        try:
+            result = json.loads(view_.evaluate_javascript_finish(task).to_string())
+        except (GLib.Error, ValueError):
+            return
+        poll["last"] = result
+        # An image being made: the island shows that while it waits.
+        if result.get("generating") and not poll["making"]:
+            poll["making"] = True
+            mark("making an image")
+            # With the answer so far (its text, where the image will be), so
+            # the island shows it now; pictures and icons come with the end.
+            # Only the image's place for now: its text ("Here's the image")
+            # comes with the image.
+            emit({"state": "generating", "label": result["generating"] if result["generating"] != "…" else "",
+                  "blocks": [{"kind": "making", "text": "", "cites": []}], "url": url})
+        if result.get("generating"):
+            poll["still"] = 0
+            return
+        if result.get("state") in ("blocked", "signin", "unreadable"):
+            finish(result)
+        elif result.get("state") == "ok":
+            if poll["shape"] is None:
+                mark("answer begun")
+                poll["begun"] = time.time()
+            # (Its photos too: Google adds the carousel's one by one, after
+            # the words can be all there.)
+            shape = (result.get("length"), len(result.get("sources") or []),
+                     len(result.get("images") or []), result.get("imageSlots") or 0)
+            poll["still"] = poll["still"] + 1 if shape == poll["shape"] else 0
+            poll["shape"] = shape
+            # Done once Google adds what it adds under a finished answer (its
+            # feedback buttons, or its source cards) and nothing changed for
+            # ~0.75s; failing both, ~6s with nothing new (it can pause a few
+            # seconds mid-answer). (The page's data-complete flag is set on
+            # the first chunk already: no use.)
+            if ((result.get("done") or shape[1] > 0) and poll["still"] >= 5) or poll["still"] >= 40:
+                mark("answer done")
+                finish(result)
+            # The answer so far, each time it grows: its carousel, map and
+            # cards found by their place on the page (their pictures may
+            # still load), each held in place by the island, its words
+            # written out ahead, its pictures with the end. Google puts its
+            # carousel in around the answer's first words, a little before
+            # or after (whole, pictures loaded): it starts once that's in,
+            # or the words are well under way without one (~250 letters),
+            # or ~1.2s on, so the carousel never drops in over them.
+            elif (poll["shown"] or result.get("imageSlots") or (result.get("length") or 0) >= 250
+                  or time.time() - poll["begun"] >= 1.2):
+                partial = pending(result)
+                partial["url"] = url
+                text = json.dumps(partial, ensure_ascii=False, sort_keys=True)
+                if text != poll["shown"]:
+                    poll["shown"] = text
+                    emit(partial)
+        elif result.get("loaded"):
+            # ~12s after load with no answer begun: none (AI Mode can take 5s
+            # or more to start one).
+            poll["waited"] += 1
+            if poll["waited"] > 80:
+                finish(result)
+
+    def tick():
+        if poll["final"] is not None or not Gtk.main_level():
+            return False
+        view.evaluate_javascript(script, -1, None, None, None, read)
+        return True
+
+    def on_load(view_, event):
+        mark("page %s" % event.value_nick)
+        if event == WebKit2.LoadEvent.COMMITTED and not poll["started"]:
+            poll["started"] = True
+            GLib.timeout_add(150, tick)
+
+    def on_fail(view_, event, failing_uri, error):
+        # A load cut short by the next one (Google sending the page on, to its
+        # check, say) isn't a failure: the next one is read instead.
+        if error.matches(WebKit2.NetworkError.quark(), WebKit2.NetworkError.CANCELLED):
+            return False
+        # Google out of reach (no name lookup, no connection): offline.
+        if error.domain in ("g-resolver-error-quark", "g-io-error-quark") \
+                or error.matches(WebKit2.NetworkError.quark(), WebKit2.NetworkError.TRANSPORT):
+            finish({"state": "offline"})
+        else:
+            finish({"state": "error", "error": error.message})
+        return True
+
+    view.connect("load-changed", on_load)
+    view.connect("load-failed", on_fail)
+    view.load_uri(search_url(query, ai=True, account=account))
+    def time_up():
+        if poll["making"] and time.time() - T0 < TIMEOUT_MAKING:
+            return True                          # making an image: keep waiting
+        return finish(poll["last"])
+    GLib.timeout_add_seconds(TIMEOUT, time_up)
+    Gtk.main()
+
+    result = poll["final"] or poll["last"] or {"state": "none"}
+    for key in ("loaded", "length", "done", "generating", "imageSlots"):
+        result.pop(key, None)
+    result["url"] = url
+    if result.get("state") == "ok":
+        # The cache is a nicety: if saving fails, the answer still shows.
+        try:
+            save_answer(query, result, light, account)
+        except Exception as e:  # noqa: BLE001
+            print("[cache] %s" % e, file=sys.stderr, flush=True)
+            # Pictures not saved don't go out as addresses (the island shows
+            # files only): left out.
+            result = drop_unsaved(result)
+    mark("answer sent")
+    emit(result)
+    return 0
+
+
 def main(argv):
     args = argv[1:]
     if args[:1] == ["--verify"]:
-        return verify(" ".join(args[1:]).strip())
+        args = args[1:]
+        account = None
+        if args[:1] == ["--account"] and len(args) > 1:
+            account = args[1] if args[1].isdigit() else None
+            args = args[2:]
+        light = args[:1] == ["--light"]
+        if args[:1] in (["--light"], ["--dark"]):
+            args = args[1:]
+        return verify(" ".join(args).strip(), light, account)
     if args[:1] == ["--signin"]:
         return sign_in(" ".join(args[1:]).strip())
     if args[:1] == ["--add-account"]:
@@ -706,133 +1188,16 @@ def main(argv):
         emit({"state": "missing", "error": str(e), "url": url})
         return 0
     mark("webkit loaded")
+    # No network at all: said at once, rather than after a load times out.
+    try:
+        from gi.repository import Gio
+        if not Gio.NetworkMonitor.get_default().get_network_available():
+            emit({"state": "offline", "url": url})
+            return 0
+    except Exception:  # noqa: BLE001
+        pass
 
-    with open(os.path.join(HERE, "overview.js"), encoding="utf-8") as f:
-        script = ("location.pathname.startsWith('/sorry') ? JSON.stringify({state: 'blocked'}) : "
-                  + f.read().strip().rstrip(";"))
-
-    # Pages in the island's look (Google's code colours are made for it).
-    Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", not light)
-    view = WebKit2.WebView.new_with_context(webkit_context(WebKit2))
-    # A desktop's window (Google lays the answer out as on one).
-    window = Gtk.OffscreenWindow()
-    window.set_default_size(1200, 900)
-    window.add(view)
-    window.show_all()
-
-    poll = {"shape": None, "still": 0, "waited": 0, "started": False, "last": None, "final": None, "making": False, "shown": None}
-
-    # Settles the search once: the first outcome wins and the loop ends;
-    # saving and printing come after it, never inside a poll's callback.
-    def finish(result):
-        if poll["final"] is None:
-            poll["final"] = result or {"state": "none"}
-            Gtk.main_quit()
-        return False
-
-    def read(view_, task):
-        if poll["final"] is not None:
-            return
-        try:
-            result = json.loads(view_.evaluate_javascript_finish(task).to_string())
-        except (GLib.Error, ValueError):
-            return
-        poll["last"] = result
-        # An image being made: the island shows that while it waits.
-        if result.get("generating") and not poll["making"]:
-            poll["making"] = True
-            mark("making an image")
-            # With the answer so far (its text, where the image will be), so
-            # the island shows it now; pictures and icons come with the end.
-            # Only the image's place for now: its text ("Here's the image")
-            # comes with the image.
-            emit({"state": "generating", "label": result["generating"] if result["generating"] != "…" else "",
-                  "blocks": [{"kind": "making", "text": "", "cites": []}], "url": url})
-        if result.get("generating"):
-            poll["still"] = 0
-            return
-        if result.get("state") in ("blocked", "signin"):
-            finish(result)
-        elif result.get("state") == "ok":
-            if poll["shape"] is None:
-                mark("answer begun")
-                poll["begun"] = time.time()
-            shape = (result.get("length"), len(result.get("sources") or []))
-            poll["still"] = poll["still"] + 1 if shape == poll["shape"] else 0
-            poll["shape"] = shape
-            # Done once Google adds what it adds under a finished answer (its
-            # feedback buttons, or its source cards) and nothing changed for
-            # ~0.75s; failing both, ~6s with nothing new (it can pause a few
-            # seconds mid-answer). (The page's data-complete flag is set on
-            # the first chunk already: no use.)
-            if ((result.get("done") or shape[1] > 0) and poll["still"] >= 5) or poll["still"] >= 40:
-                mark("answer done")
-                finish(result)
-            # The answer so far, each time it grows (the island writes it out
-            # as it comes; its pictures come with the end). Not before its
-            # photos show on the page (a moment after its first words), or
-            # ~0.8s: they'd come in over the words, pushing them down.
-            elif result.get("images") or time.time() - poll["begun"] > 0.8:
-                partial = pending(result)
-                partial["url"] = url
-                text = json.dumps(partial, ensure_ascii=False, sort_keys=True)
-                if text != poll["shown"]:
-                    poll["shown"] = text
-                    emit(partial)
-        elif result.get("loaded"):
-            # ~12s after load with no answer begun: none (AI Mode can take 5s
-            # or more to start one).
-            poll["waited"] += 1
-            if poll["waited"] > 80:
-                finish(result)
-
-    def tick():
-        if poll["final"] is not None or not Gtk.main_level():
-            return False
-        view.evaluate_javascript(script, -1, None, None, None, read)
-        return True
-
-    def on_load(view_, event):
-        mark("page %s" % event.value_nick)
-        if event == WebKit2.LoadEvent.COMMITTED and not poll["started"]:
-            poll["started"] = True
-            GLib.timeout_add(150, tick)
-
-    def on_fail(view_, event, failing_uri, error):
-        # A load cut short by the next one (Google sending the page on, to its
-        # check, say) isn't a failure: the next one is read instead.
-        if error.matches(WebKit2.NetworkError.quark(), WebKit2.NetworkError.CANCELLED):
-            return False
-        finish({"state": "error", "error": error.message})
-        return True
-
-    view.connect("load-changed", on_load)
-    view.connect("load-failed", on_fail)
-    view.load_uri(search_url(query, ai=True, account=account))
-    def time_up():
-        if poll["making"] and time.time() - T0 < TIMEOUT_MAKING:
-            return True                          # making an image: keep waiting
-        return finish(poll["last"])
-    GLib.timeout_add_seconds(TIMEOUT, time_up)
-    Gtk.main()
-
-    result = poll["final"] or poll["last"] or {"state": "none"}
-    for key in ("loaded", "length", "done", "generating"):
-        result.pop(key, None)
-    result["url"] = url
-    if result.get("state") == "ok":
-        # The cache is a nicety: if saving fails, the answer still shows.
-        try:
-            save_answer(query, result, light, account)
-        except Exception as e:  # noqa: BLE001
-            print("[cache] %s" % e, file=sys.stderr, flush=True)
-            # Pictures not saved don't go out as addresses (the island shows
-            # files only): left out.
-            result = drop_unsaved(result)
-    mark("answer sent")
-    emit(result)
-    return 0
-
+    return read_answer(query, light, account, url)
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv))

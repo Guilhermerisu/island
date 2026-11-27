@@ -251,7 +251,6 @@ ColumnLayout {
                         multiSelect: optionRow.modelData.multiSelect === true
                         value: page.addons.optionValue(addon.modelData.id, optionRow.modelData.key)
                         onPicked: function(v) { page.addons.pickOption(addon.modelData.id, optionRow.modelData.key, v) }
-                        onTrailed: function(v) { page.addons.trailOption(addon.modelData.id, optionRow.modelData.key, v) }
                       }
                     }
                     Component {

@@ -4,8 +4,8 @@ import Quickshell.Widgets
 import "../../../components"
 
 // A map, as Google draws it (its picture, pins included), and its legend.
-// The page has no link to the map, so a click opens the search on Google,
-// where it's the interactive one.
+// The page has no link to the map, so a click opens Google Maps searching
+// the question.
 Column {
   id: mapBlock
   // The answer (see AnswerView) and the block it draws (an answer's block
@@ -19,18 +19,17 @@ Column {
     id: mapPicture
     readonly property bool lit: mapHover.hovered || mapMouse.containsMouse
     width: parent.width
-    // By the map's shape as the page had it (known before the picture
-    // comes), else the picture's own.
-    readonly property real ratio: block.modelData.w > 0 && block.modelData.h > 0 ? block.modelData.h / block.modelData.w
-      : mapImage.implicitImageHeight > 0 ? mapImage.implicitImageHeight / mapImage.implicitImageWidth : 0.4
-    height: block.kind === "map" ? Math.round(width * ratio) : 0
+    // Always the shape Google gives its maps (652 by 276), the picture cut
+    // to it: the page grows the map open as it writes, so its size then is
+    // no guide, and the place it keeps never moves.
+    height: block.kind === "map" ? Math.round(width * 276 / 652) : 0
     radius: 12
     color: answer.host.theme.fill("subtle")
     Picture {
-      id: mapImage
       answer: mapBlock.answer
       anchors.fill: parent
-      file: block.kind === "map" ? block.modelData.src || "" : ""
+      // Held in place while the answer's written, picture or not yet.
+      file: block.kind !== "map" ? "" : block.modelData.src || (answer.streaming ? "pending" : "")
     }
     // Lit under the pointer, and the corner's "open" mark.
     Rectangle {
@@ -62,7 +61,8 @@ Column {
       anchors.fill: parent
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
-      onClicked: answer.openUrl(answer.searchUrl)
+      // On Google Maps, searching the question (the places the answer maps).
+      onClicked: answer.openUrl("https://www.google.com/maps/search/" + encodeURIComponent(answer.question))
     }
   }
   Flow {

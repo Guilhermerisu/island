@@ -23,6 +23,9 @@ Item {
   property int cornerRadius: 0
   // Whether the island takes the keyboard while this is open.
   property bool wantsKeyboard: true
+  // Whether a click outside the island closes this (off, the rest of the
+  // screen stays usable while it's open).
+  property bool closesOnOutsideClick: true
 
   default property alias content: holder.data
   readonly property Item view: holder.children.length ? holder.children[0] : null

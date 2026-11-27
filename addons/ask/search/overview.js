@@ -25,7 +25,11 @@
 //   images: [src]                                         (the photo carousel)
 // }
 (() => {
-  const none = () => JSON.stringify({ state: "none", loaded: document.readyState === "complete" });
+  // Google adds an answer's feedback buttons only once it's written.
+  const answered = () => [...document.querySelectorAll("[aria-label]")].some(e => /^(Boa resposta|Resposta ruim|Good response|Bad response|Buena respuesta|Mala respuesta)$/i.test(e.getAttribute("aria-label").trim()));
+  // Nothing read: none to read, or (Google did answer: its buttons are
+  // there) the page has changed in a way this no longer reads.
+  const none = () => JSON.stringify({ state: answered() ? "unreadable" : "none", loaded: document.readyState === "complete" });
 
   // --- Helpers ---------------------------------------------------------------
   const abs = h => { try { return h ? new URL(h, location.href).href : "" } catch (e) { return "" } };
@@ -62,6 +66,8 @@
   for (let i = 0; i < 8 && panel.parentElement && !panel.querySelector("[data-src-id]"); i++) panel = panel.parentElement;
   if (!panel.querySelector("[data-src-id]")) panel = answerRoot;
 
+  const answerDone = answered();
+
   // --- Sources: the cards beside or below the answer ---------------------------
   const sources = [], seenSource = new Set();
   for (const card of panel.querySelectorAll("[data-src-id]")) {
@@ -73,14 +79,17 @@
     const icon = img(card.querySelector("img"));
     const title = a.getAttribute("aria-label") || "";
     const text = lines(card);
-    // The site's name, or its domain off the favicon's address when the name
-    // runs into the title.
-    let site = (text[0] || "").replace(title, "").trim();
-    const domain = (icon.match(/[?&]url=https?:\/\/(?:www\.)?([^/&]+)/) || [])[1] || "";
-    if (!site || site.length > 28) site = domain || site.slice(0, 28);
     // The site's own address, when the link's ping carries it.
     let link = param(a.getAttribute("ping"), "url");
     if (!/^https?:\/\//.test(link)) link = /^https?:\/\/(?!www\.google\.)/.test(a.href) ? a.href : "";
+    // The site's name: the card's first text of its own (its name sits apart
+    // from the title and date beside it, though a line can run them
+    // together: "WikipediaA ema…"); else its domain (the link's, or the
+    // favicon address's).
+    const own = [...card.querySelectorAll("*")].map(e => e.children.length ? "" : e.textContent.trim())
+      .find(t => t && t !== title && !title.startsWith(t + " ") && t.length <= 40);
+    const domain = (link.match(/^https?:\/\/(?:www\.)?([^/?#]+)/) || icon.match(/[?&]url=https?:\/\/(?:www\.)?([^/&]+)/) || [])[1] || "";
+    let site = own || domain || (text[0] || "").replace(title, "").trim().slice(0, 28);
     sources.push({ site, title, snippet: text.filter(l => l !== text[0] && l !== title).join(" ").slice(0, 300), href, link, icon });
   }
 
@@ -153,8 +162,25 @@
       }
       photos.push({ src, duration });
     }
+    // Its name: the card's first line, unless that's its rating. Then the
+    // line just before the rating as the card shows it (a name that's a
+    // link or a button is left out of `text` with the buttons' labels; the
+    // actions, Directions, Website, Call, all come after the rating); last,
+    // the directions link's destination ("/maps/dir//Keito+(Pub+Kei),+Av.+
+    // Paulista…": up to its first comma; the name sits apart, up the page).
+    let name = text[0] || "";
+    if (!name || name === rating) {
+      const raw = lines(card), at = rating ? raw.indexOf(rating) : -1;
+      name = at > 0 ? raw[at - 1] : "";
+    }
+    if (!name || name === rating) {
+      const to = (dir.getAttribute("href").match(/\/maps\/dir\/+([^/?]+)/) || [])[1] || param(dir.getAttribute("href"), "destination") || "";
+      try { name = decodeURIComponent(to.replace(/\+/g, " ")).split(",")[0].trim() } catch (e) { name = "" }
+    }
+    // A price range running into its kind ("R$ 100–200Japonesa"): apart.
+    const category = (facts[0] || "").replace(/^((?:R\$|US\$|\$|€|£)\s?[\d.,]+(?:\s?[–-]\s?[\d.,]+)?)(?=\p{L})/u, "$1 · ");
     placeCards.set(card, {
-      name: text[0] || "", rating, reviews, category: facts[0] || "", note: says.join(" "),
+      name, rating, reviews, category, note: says.join(" "),
       info: facts.slice(1).join(" · ").replace(/^(Aberto|Fechado|Open|Closed|Abierto|Cerrado)(?=\S)/, "$1 · "),
       img: img(card.querySelector("img")), photos: photos.length > 1 ? photos.slice(0, 10) : [],
       directions: abs(dir.getAttribute("href")), site: site ? abs(site.getAttribute("href")) : "",
@@ -242,9 +268,12 @@
       if (COLOURS.test(label) && labels[k + 1] && !COLOURS.test(labels[k + 1])) return;
       legend.push({ label, colour: k > 0 && COLOURS.test(labels[k - 1]) ? labels[k - 1].toLowerCase() : "" });
     });
-    const pic = region.querySelector("img");
-    // Its shape, for the island to keep its place before the picture comes.
-    return { kind: "map", src: img(pic), w: pic ? pic.naturalWidth || pic.width : 0, h: pic ? pic.naturalHeight || pic.height : 0,
+    // The map as a picture: the one of it all the page keeps beside its
+    // tiles, at screen density (overview.py puts the tiles together, sharp,
+    // as the answer's handed over).
+    const pic = [...region.querySelectorAll("img")].find(i => /^(https|data):/.test(i.currentSrc || i.src || "") && size(i) >= 120)
+      || region.querySelector("img");
+    return { kind: "map", src: img(pic),
              label: region.getAttribute("aria-label") || "", legend };
   };
 
@@ -559,6 +588,18 @@
   // (questions about the style, the scene to try next) goes.
   const made = blocks.map(b => b.kind === "generated" || b.kind === "making").lastIndexOf(true);
   if (made >= 0) blocks.length = made + 1;
+  // Google's questions to go on with, at the end: a heading asking ("Which
+  // style do you prefer?") over a few short choices (plain lines, no list,
+  // no sources); one or several, all go.
+  const asks = b => b && b.kind === "heading" && /\?\s*$/.test(b.text);
+  let askFrom = blocks.length;
+  for (let k = blocks.length - 1; k >= 0; k--) {
+    const b = blocks[k];
+    if (asks(b)) { askFrom = k; continue; }
+    if (b.kind === "text" && !(b.cites || []).length && b.text.length < 60) continue;
+    break;
+  }
+  if (askFrom < blocks.length) blocks.length = askFrom;
   const OFFER = /\b(posso|poderia|quer que eu|me (diga|informe|conte|fale|avise)|se quiser|se (você|voce) (me )?(disser|informar|contar|quiser)|gostaria que eu|i can|i could|let me know|tell me|would you like|if you'?d like|if you (tell|let) me|puedo|podr[ií]a|d[ií]me|si me (dices|indicas)|quieres que|si quieres|av[ií]same)\b/i;
   while (isText(blocks[blocks.length - 1]) && !(blocks[blocks.length - 1].cites || []).length && OFFER.test(blocks[blocks.length - 1].text)) blocks.pop();
   // Unless that's all Google said: no answer before it (a line or two, no
@@ -578,7 +619,15 @@
   if (!pictures.length) pictures = [...panel.querySelectorAll("img")]
     .filter(i => !i.closest('[data-src-id], [data-ignore-copy], a[aria-label], a[data-pid], [data-artifact-type="map"], [id^="aim-img-"]')
       && ![...placeCards.keys()].some(card => card.contains(i)));
-  const images = [...new Set(pictures.filter(i => size(i) >= 120).map(img).filter(Boolean))].slice(0, 10);
+  // Loaded ones only, by their own size (a tile shows a tiny blurred stand-in
+  // at full size while its photo loads).
+  const images = [...new Set(pictures.filter(i => (i.naturalWidth || 0) >= 120).map(img).filter(Boolean))].slice(0, 10);
+  // How many photos the carousel will have, for the island to hold their
+  // places from the start: Google sets out the carousel's tiles empty
+  // (presized) with the answer's words, its photos going in a moment later.
+  const presized = [...panel.querySelectorAll("[data-is-server-presized-tile]")]
+    .filter(t => !t.querySelector("a[data-pid], a[href*='/maps/dir/']") && !t.closest('[data-artifact-type="map"]'));
+  const imageSlots = Math.min(10, Math.max(images.length, panel.querySelectorAll("[data-im]").length, presized.length));
 
   // An image being made: its box without a picture yet, or Google's
   // "Generating image…" line.
@@ -586,14 +635,15 @@
   const makingLine = [...panel.querySelectorAll("*")].find(e => !e.children.length && /^(Gerando|Criando|Generating|Creating|Generando|Creando) imag/i.test(e.textContent.trim()));
   return JSON.stringify({
     generating: making || !!makingLine ? (makingLine ? makingLine.textContent.trim() : "…") : "",
-    state: answer.length ? "ok" : "none",
+    state: answer.length ? "ok" : answerDone ? "unreadable" : "none",
     loaded: document.readyState === "complete",
     // Google adds the answer's feedback buttons only once it's written.
-    done: [...document.querySelectorAll("[aria-label]")].some(e => /^(Boa resposta|Resposta ruim|Good response|Bad response|Buena respuesta|Mala respuesta)$/i.test(e.getAttribute("aria-label").trim())),
+    done: answerDone,
     length: answer.reduce((n, b) => n + b.text.length, 0),
     blocks: answer,
     sources,
     links: links.slice(0, 2),
     images,
+    imageSlots,
   });
 })()

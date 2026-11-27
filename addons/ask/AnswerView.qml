@@ -79,6 +79,8 @@ Item {
   // Google still writing: the answer so far shows, written out as it comes
   // (see the blocks' typing), its pictures held in place until the end.
   property bool streaming: false
+  // Written out quickly (a saved answer: no waiting on Google to pace).
+  property bool quickTyping: false
   // The block being written out (those before it are); past the last, all.
   property int typingAt: 0
   readonly property bool written: typingAt >= blockModel.count
@@ -173,7 +175,17 @@ Item {
   // Google's answer keeps a search box on top: clicking it, "/", or typing
   // (its first letter, carried over) goes back to the menu's search.
   Keys.onPressed: function(event) {
-    if (!google || thinking) return
+    if (thinking) return
+    // Scrolling the answer: arrows a step, Page Up/Down most of a view,
+    // Home/End its ends.
+    var step = { [Qt.Key_Up]: -64, [Qt.Key_Down]: 64, [Qt.Key_PageUp]: -scroller.height * 0.85,
+                 [Qt.Key_PageDown]: scroller.height * 0.85, [Qt.Key_Home]: -1e9, [Qt.Key_End]: 1e9 }[event.key]
+    if (step !== undefined && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
+      scroller.glideBy(step)
+      event.accepted = true
+      return
+    }
+    if (!google) return
     if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
     var t = event.text
     if (!t || t.length !== 1 || t.charCodeAt(0) < 32 || t.charCodeAt(0) === 127) return
@@ -201,6 +213,7 @@ Item {
     needsSignin = false
     generating = false
     streaming = false
+    quickTyping = false
     blockModel.clear()
     typingAt = 0
     generatingLabel = ""
@@ -268,7 +281,8 @@ Item {
   }
   // A code block's language as it's written (see google/languages.js).
   function languageName(lang) { return Languages.name(lang) }
-  // The blocks as plain text (for Copy): items as bullets, code indented.
+  // The blocks as plain text (the answer's text: what marks it answered):
+  // items as bullets, code indented.
   function plainText(list) {
     return (list || []).map(function(b) {
       if (b.kind === "item") return "    ".repeat(b.level || 0) + (b.marker || "•") + " " + b.text
@@ -291,6 +305,8 @@ Item {
       return
     }
     generating = false
+    // A saved answer is written out quickly (it's all there already).
+    quickTyping = !!result.cached
     if (result.state === "partial") {
       setBlocks(result.blocks || [])
       sources = (result.sources || []).filter(function(s) { return (s.link || s.href) && (s.site || s.title) })
@@ -309,13 +325,18 @@ Item {
       links = result.links || []
     } else if (result.state === "none") {
       text = "No AI Overview for this search."
+    } else if (result.state === "unreadable") {
+      // Google answered, but its page changed beyond what the island reads:
+      // the answer's a click away, in the browser.
+      text = "Couldn't read Google's answer here. Open it in Google to see it."
     } else if (result.state === "signin") {
       // Google's own words, in the user's language; the island's if it has none.
       text = result.message || "Creating images needs a Google account. Sign in once, and this runs again."
       needsSignin = true
     } else if (result.state === "blocked") {
-      text = "Google wants to check it's you. Verify once, and the search runs again."
-      blocked = true
+      showBlocked()
+    } else if (result.state === "offline") {
+      error = "No internet connection."
     } else if (result.state === "missing") {
       error = "Showing Google's AI Overview here needs WebKitGTK (webkit2gtk-4.1)."
     } else {
@@ -434,18 +455,45 @@ Item {
   }
 
   Process { id: helper }
-  // Google's check, in a window of the island's own web view (overview.py
-  // --verify); answered, the search runs again.
+  // Google's check (overview.py --verify), for the account and look the
+  // search goes as: hidden unless Google asks; let through, it reads the
+  // answer itself, in the same page (Google's pass holds for the address it
+  // was given at), and the answer comes as a search's does.
   Process {
     id: verifier
-    command: ["python3", answer.ask.overviewScript, "--verify", answer.question]
+    command: ["python3", answer.ask.overviewScript, "--verify"]
+      .concat(answer.ask.signedIn && answer.ask.account ? ["--account", String(answer.ask.account.index)] : [])
+      .concat([answer.host.theme.isLight ? "--light" : "--dark", answer.question])
     stdout: SplitParser {
       onRead: function(line) {
         var result
         try { result = JSON.parse(line) } catch (e) { return }
-        if (result.state === "verified") answer.ask.reopen()
+        if (result.state === "verified") answer.verified = true
+        else if (result.state && result.state !== "closed") answer.handleOverview(result)
       }
     }
+    // Not let through (the check closed): Google's check again.
+    onExited: {
+      answer.handOver(false)
+      if (!answer.verified) showBlocked()
+      else if (answer.busy && !answer.text && !answer.error) { answer.error = "No answer came back"; answer.busy = false }
+      answer.verified = false
+    }
+  }
+  property bool verified: false
+  function showBlocked() {
+    busy = false
+    text = "Google wants to check it's you. Verify once, and the search runs again."
+    blocked = true
+  }
+  // While Google's check may be up (the island on its dots), the island
+  // lets go of the keyboard and the rest of the screen (the check wants
+  // clicks, maybe typing): a click on it doesn't close the island. Taken
+  // back after.
+  function handOver(away) {
+    if (!surface) return
+    surface.wantsKeyboard = !away
+    surface.closesOnOutsideClick = !away
   }
   // Saves a picture (a file the search kept) to the Downloads folder, named
   // by the time, with its type's extension.
@@ -473,12 +521,15 @@ Item {
     target: accountButton
     function onMenuOpenChanged() { answer.followAccount() }
   }
-  // Google's check opens in a window on its own workspace: the island steps
-  // out of the way meanwhile (see verifier).
+  // Verify: the island stays, its dots up, while Google's check runs (in a
+  // window on its own workspace only if Google asks).
   function verify() {
     if (verifier.running) return
+    blocked = false
+    text = ""
+    busy = true
+    handOver(true)
     verifier.running = true
-    host.view = "rest"
   }
   function copy() { copyText(text) }
   function copyText(t) {
@@ -497,7 +548,7 @@ Item {
   readonly property bool thinking: busy && !text && !error && !generating && !streaming
   // While it thinks, the island at its resting height, only wider; then wide
   // enough for the answer.
-  readonly property int surfaceWidth: thinking ? 220 : google ? 720 : 580
+  readonly property int surfaceWidth: thinking ? 220 : google ? 740 : 580
   readonly property int surfacePadding: thinking ? 0 : 28
   // Google's full answer takes the island's usual corners (0: the default);
   // the dots while it thinks and the AIs' answers keep rounder ones.
@@ -656,6 +707,14 @@ Item {
       readonly property real maxY: Math.max(0, contentHeight - height)
       // Straight to a place (a new answer).
       function scrollTo(y) { contentY = Math.max(0, Math.min(maxY, y)) }
+      // From the keyboard: gliding there, presses in a row adding up.
+      NumberAnimation { id: keyGlide; target: scroller; property: "contentY"; duration: answer.host.theme.scaled(150); easing.type: Easing.OutCubic }
+      function glideBy(dy) {
+        var from = keyGlide.running ? keyGlide.to : contentY
+        keyGlide.stop()
+        keyGlide.to = Math.max(0, Math.min(maxY, from + dy))
+        keyGlide.start()
+      }
       Text {
         id: body
         visible: !blockList.visible
@@ -731,8 +790,9 @@ Item {
             // Its turn: the blocks before it written out.
             readonly property bool turn: index <= answer.typingAt
             function passOn() { if (turn && !typing && answer.typingAt === index) answer.typingAt = index + 1 }
-            onTypingChanged: passOn()
-            onTurnChanged: passOn()
+            // (Next moment: passing it on changes what decides its turn.)
+            onTypingChanged: Qt.callLater(passOn)
+            onTurnChanged: Qt.callLater(passOn)
             // Whatever comes while searching (as Google writes, its end, a
             // saved answer) is written out; only a block from before shows
             // whole.
@@ -747,7 +807,8 @@ Item {
               running: block.typing && block.turn && answer.active
               onTriggered: {
                 var behind = block.letters - block.typed
-                block.typed = Math.min(block.letters, block.typed + Math.min(600, 120 + behind * 1.2) * Math.min(frameTime, 0.05))
+                var pace = answer.quickTyping ? Math.min(3000, 600 + behind * 4) : Math.min(600, 120 + behind * 1.2)
+                block.typed = Math.min(block.letters, block.typed + pace * Math.min(frameTime, 0.05))
               }
             }
             readonly property string kind: modelData.kind
@@ -881,39 +942,15 @@ Item {
       }
     }
 
-    // Google: the answer's pictures, then Copy and the search in the
-    // browser (its sources are the chips under each block).
+    // Google: the search in the browser (or, for a sign-in or Google's
+    // check, its button), on the right.
     RowLayout {
       // Not under an image Google made (it has its own download), nor under a
       // short note; a sign-in or Google's check keep their button here.
-      visible: answer.google && !answer.busy && answer.written && answer.searchUrl !== "" && !answer.madeImage
+      // As soon as the whole answer's in (its writing out may still be going).
+      visible: answer.google && !answer.busy && answer.searchUrl !== "" && !answer.madeImage
         && (!answer.brief || answer.needsSignin || answer.blocked)
       Layout.fillWidth: true
-      Rectangle {
-        visible: answer.text !== "" && !answer.needsSignin && !answer.blocked
-        scale: googleCopyMouse.pressed ? 0.95 : 1
-        Behavior on scale { MotionAnimation { theme: answer.host.theme; pace: googleCopyMouse.pressed ? "press" : "standard" } }
-        implicitWidth: googleCopyLabel.implicitWidth + 28
-        implicitHeight: 30
-        radius: 15
-        color: answer.host.theme.fill(googleCopyMouse.containsMouse ? "stronger" : "raised")
-        Text {
-          id: googleCopyLabel
-          anchors.centerIn: parent
-          text: "Copy"
-          color: answer.host.theme.text
-          font.family: answer.host.theme.textFontFamily
-          font.pixelSize: answer.host.theme.size.callout
-          font.weight: Font.Medium
-        }
-        MouseArea {
-          id: googleCopyMouse
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: answer.copy()
-        }
-      }
       Item { Layout.fillWidth: true }
       Rectangle {
         scale: openMouse.pressed ? 0.95 : 1
@@ -925,8 +962,13 @@ Item {
         Text {
           id: openLabel
           anchors.centerIn: parent
+          // "Google" in its logo's colours, letter by letter (as text: at the
+          // label's own font and size, whatever the user's).
+          readonly property string google: ["#4285f4", "#ea4335", "#fbbc05", "#4285f4", "#34a853", "#ea4335"]
+            .map(function(c, i) { return '<span style="color:' + c + '">' + "Google"[i] + "</span>" }).join("")
           text: answer.blocked ? (verifier.running ? "Verifying…" : "Verify")
-            : answer.needsSignin ? (answer.ask.accountBusy ? "Signing in…" : "Sign in to Google") : "Open in Google"
+            : answer.needsSignin ? (answer.ask.accountBusy ? "Signing in…" : "Sign in to " + google) : "Open in " + google
+          textFormat: Text.RichText
           color: answer.host.theme.text
           font.family: answer.host.theme.textFontFamily
           font.pixelSize: answer.host.theme.size.callout
@@ -950,7 +992,7 @@ Item {
     anchors.right: parent.right
     anchors.bottom: parent.bottom
     anchors.bottomMargin: -4
-    // Google's answer has its own Copy, beside Open in Google.
+    // Not on Google's answer.
     visible: !answer.google && answer.text !== "" && opacity > 0.01
     width: actions.implicitWidth + 24
     height: actions.implicitHeight + 12

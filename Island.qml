@@ -659,11 +659,14 @@ Item {
           }
         }
 
-        // Only the island takes input, except while a view is open: then the
-        // whole screen does, so outsideArea can close it. While the island can
+        // Only the island takes input, except while a view is open (one that
+        // closes on a click outside, see Surface): then the whole screen
+        // does, so outsideArea can close it. While the island can
         // auto-hide, revealStrip takes hover input at the edge to slide it back.
+        readonly property bool outsideCloses: root.closesOnOutsideClick
+          && !(island.activeSurface && !island.activeSurface.closesOnOutsideClick)
         mask: Region {
-          item: root.closesOnOutsideClick ? outsideArea : window.islandHidden ? null : island
+          item: window.outsideCloses ? outsideArea : window.islandHidden ? null : island
           regions: [
             Region { item: window.clickRevealArmed ? clickRevealStrip : null },
             Region { item: window.revealArmed ? revealStrip : null },
@@ -675,7 +678,7 @@ Item {
         MouseArea {
           id: outsideArea
           anchors.fill: parent
-          enabled: root.closesOnOutsideClick
+          enabled: window.outsideCloses
           acceptedButtons: Qt.AllButtons
           // Clicks on the island's blank space fall through to here too.
           onPressed: function(mouse) {

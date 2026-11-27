@@ -15,8 +15,8 @@ Item {
   // root file (relative to this folder), and its options
   // ({ key, label, detail, type: "switch" | "popup" | "segmented" | "text"
   // | "button", default, choices, placeholder, icon (a text field's leading
-  // glyph) }). A button's label and press are the addon's (see Addon.qml's
-  // buttonLabel and buttonPressed).
+  // glyph) }). A button's label and press are the addon's own (its
+  // buttonLabel(key) and buttonPressed(key)).
   // `describedWith` ({ key, text }) shows that option in the description
   // once it's set, `text`'s %1 standing for its value. Its views' keybindings are tagged with its id in
   // companion/bindings.sh. `zone` offers the addon as a zone of the control
@@ -320,9 +320,8 @@ Item {
     return own && own.optionShown ? own.optionShown(key) : true
   }
   // A "popup" option whose choices are the addon's own (its
-  // optionChoices(key), each maybe with a `trail` glyph: a second action on
-  // the choice, its optionTrailed(key, value)), its value (optionValue(key))
-  // and what a pick does (optionPicked(key, value), true when handled).
+  // optionChoices(key)), its value (optionValue(key)) and what a pick does
+  // (optionPicked(key, value), true when handled).
   function optionChoices(id, key) {
     var own = root(id)
     return own && own.optionChoices ? own.optionChoices(key) : null
@@ -335,10 +334,6 @@ Item {
   function pickOption(id, key, value) {
     var own = root(id)
     if (!(own && own.optionPicked && own.optionPicked(key, value))) setOption(id, key, value)
-  }
-  function trailOption(id, key, value) {
-    var own = root(id)
-    if (own && own.optionTrailed) own.optionTrailed(key, value)
   }
   // A "button" option's label, and its press, both the addon's own.
   function buttonLabel(id, key) {

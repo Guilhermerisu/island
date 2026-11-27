@@ -131,8 +131,7 @@ Addon {
     if (key !== "account") return null
     if (!signedIn) return [{ label: accountBusy ? "Signing in…" : "Sign in", value: "signin" }]
     return accounts.map(function(a) {
-      return { label: a.email + (a.signedIn === false ? " (signed out)" : ""), value: a.index,
-               trail: "󰍃", trailTip: "Remove from the island" }
+      return { label: a.email + (a.signedIn === false ? " (signed out)" : ""), value: a.index }
     }).concat([{ label: "Add account", value: "add" }, { label: "Sign out of all accounts", value: "out" }])
   }
   function optionValue(key) { return key === "account" ? (account ? account.index : "signin") : undefined }
@@ -146,10 +145,6 @@ Addon {
       else switchAccount(value)
     }
     return true
-  }
-  function optionTrailed(key, value) {
-    var a = accounts.filter(function(x) { return x.index === value })[0]
-    if (key === "account" && a) removeAccount(a.email)
   }
 
   property string question: ""

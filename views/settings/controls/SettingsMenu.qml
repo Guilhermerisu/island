@@ -22,8 +22,7 @@ Popover {
     for (var i = 0; i < target.options.length; i++) widest = Math.max(widest, menuFont.advanceWidth(target.options[i].label))
     options = target.options
     owner = target
-    var trails = target.options.some(function(o) { return !!o.trail })
-    var w = Math.ceil(Math.max(target.width, widest + 52 + (trails ? 28 : 0)))
+    var w = Math.ceil(Math.max(target.width, widest + 52))
     var h = target.options.length * 28 + 10
     var p = target.mapToItem(view, 0, 0)
     // As macOS's pop-up menus: the current choice opens over the button.
@@ -78,39 +77,6 @@ Popover {
             var additive = target && target.multiSelect && (mouse.modifiers & Qt.ControlModifier)
             if (!additive) menu.button = null
             if (target) target.pick(menuItem.modelData.value, additive)
-          }
-        }
-        // The choice's second action (see SettingsPopUp's trail), at its
-        // end: shown on the row's hover, as the island's icon buttons, red
-        // under the pointer.
-        Rectangle {
-          visible: !!menuItem.modelData.trail && opacity > 0
-          opacity: itemMouse.containsMouse || trailTip.hovered ? 1 : 0
-          Behavior on opacity { MotionAnimation { theme: menu.view.host.theme; pace: "quick"; curve: "fade" } }
-          anchors.right: parent.right
-          anchors.rightMargin: 2
-          anchors.verticalCenter: parent.verticalCenter
-          width: 24
-          height: 24
-          radius: menu.view.host.theme.radii.small
-          color: trailTip.hovered ? menu.view.host.theme.wellHover : "transparent"
-          Behavior on color { MotionColorAnimation { theme: menu.view.host.theme } }
-          Text {
-            anchors.centerIn: parent
-            text: menuItem.modelData.trail || ""
-            color: trailTip.hovered ? menu.view.host.theme.system.red : itemMouse.containsMouse ? menu.view.accentInk : menu.view.text
-            font.family: menu.view.host.theme.fontFamily
-            font.pixelSize: menu.view.host.theme.px(13)
-          }
-          Tooltip { id: trailTip; theme: menu.view.host.theme; text: menuItem.modelData.trailTip || "" }
-          MouseArea {
-            anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
-            onClicked: {
-              var target = menu.button
-              menu.button = null
-              if (target) target.trailed(menuItem.modelData.value)
-            }
           }
         }
       }
