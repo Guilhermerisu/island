@@ -52,12 +52,14 @@ Item {
   // Google needs an account for this (making images): Sign in opens its
   // sign-in, for the island's profile; signed in, the search runs again.
   property bool needsSignin: false
-  // Google making an image: its card, with Google's line ("Generating image
-  // with …") while it waits.
+  // Google making an image: a pill with its line ("Generating image with …")
+  // where the image will be, until it comes.
   property bool generating: false
   property string generatingLabel: ""
-  // An image shown large, over the answer (a file path), or "".
+  // An image shown large, over the whole screen (a file path), or "".
   property string expandedImage: ""
+  // The answer is an image Google made (or is making).
+  readonly property bool madeImage: blocks.some(function(b) { return b.kind === "generated" || b.kind === "making" })
   // The sources list under the answer, open or not; closed for each search.
   property bool sourcesOpen: false
 
@@ -263,6 +265,11 @@ Item {
   function handleOverview(result) {
     if (result.url) searchUrl = result.url
     if (result.state === "generating") {
+      // The answer so far, with the image's card where the image will be
+      // (at the end, when Google hasn't placed it yet).
+      var list = result.blocks || []
+      if (!list.some(function(b) { return b.kind === "making" })) list = list.concat([{ kind: "making", text: "", cites: [] }])
+      blocks = list
       generating = true
       generatingLabel = result.label || ""
       return
@@ -495,60 +502,6 @@ Item {
       AccountButton { id: accountButton; answer: answerView }
     }
 
-    // Google making an image: its line, and a card the image's shape with a
-    // glow drifting round its edges (as on Google's page).
-    Column {
-      visible: answer.google && answer.generating
-      Layout.fillWidth: true
-      spacing: 10
-      Text {
-        id: makingLine
-        text: answer.generatingLabel || "Generating image…"
-        color: answer.host.theme.secondary
-        font.family: answer.host.theme.textFontFamily
-        font.pixelSize: answer.host.theme.size.title3
-        SequentialAnimation on opacity {
-          running: answer.generating && answer.active
-          loops: Animation.Infinite
-          NumberAnimation { from: 1; to: 0.45; duration: 900; easing.type: Easing.InOutSine }
-          NumberAnimation { from: 0.45; to: 1; duration: 900; easing.type: Easing.InOutSine }
-        }
-      }
-      ClippingRectangle {
-        id: makingCard
-        width: parent.width
-        height: Math.round(width * 9 / 16)
-        radius: 16
-        color: answer.host.theme.fill("subtle")
-        // A soft colour wash circling behind a slightly smaller card, so only
-        // a glowing rim shows.
-        Rectangle {
-          id: wash
-          width: parent.width * 1.6
-          height: width
-          anchors.centerIn: parent
-          rotation: 0
-          gradient: Gradient {
-            GradientStop { position: 0.0; color: "transparent" }
-            GradientStop { position: 0.35; color: Qt.rgba(0.26, 0.52, 0.96, 0.55) }
-            GradientStop { position: 0.55; color: Qt.rgba(0.20, 0.66, 0.33, 0.55) }
-            GradientStop { position: 0.8; color: "transparent" }
-          }
-          NumberAnimation on rotation {
-            running: answer.generating && answer.active
-            from: 0; to: 360; duration: 4000; loops: Animation.Infinite
-          }
-        }
-        Rectangle {
-          anchors.fill: parent
-          anchors.margins: 3
-          radius: 14
-          color: answer.host.theme.background
-          opacity: 0.92
-        }
-      }
-    }
-
     // Room for the dots (drawn over the layout, below) while it thinks.
     Item {
       visible: answer.thinking && !answer.searching
@@ -613,7 +566,9 @@ Item {
       // (half over its edge) isn't cut off; the text is moved back by `inset`.
       readonly property real inset: answer.google ? 14 : 0
       Layout.leftMargin: -inset
-      Layout.preferredHeight: Math.min(shownHeight, 460)
+      // An answer that's an image Google made shows whole (the image keeps
+      // to GeneratedImage's height); others scroll past 460.
+      Layout.preferredHeight: Math.min(shownHeight, answer.madeImage ? 760 : 460)
       contentHeight: shownHeight
       clip: true
       boundsBehavior: Flickable.StopAtBounds
@@ -707,7 +662,7 @@ Item {
             // Text, headings, list items (numbered, nested), quotes and code:
             // one line of text, rich (bold, italics) when it has any.
             Item {
-              visible: block.kind !== "table" && block.kind !== "image" && block.kind !== "code" && block.kind !== "products" && block.kind !== "places" && block.kind !== "map" && block.kind !== "generated"
+              visible: block.kind !== "table" && block.kind !== "image" && block.kind !== "code" && block.kind !== "products" && block.kind !== "places" && block.kind !== "map" && block.kind !== "generated" && block.kind !== "making"
               width: parent.width
               height: visible ? blockText.implicitHeight : 0
               // A quote's bar.
@@ -755,6 +710,15 @@ Item {
             MapBlock { answer: answerView; block: parent; width: parent.width }
             ProductShelf { answer: answerView; block: parent; width: parent.width }
             GeneratedImage { answer: answerView; block: parent }
+            // An image being made: a pill with Google's line (if it gave one)
+            // where the image will be (see google/GeneratingPill).
+            GeneratingPill {
+              visible: block.kind === "making"
+              height: visible ? implicitHeight : 0
+              answer: answerView
+              text: answer.generatingLabel || "Generating image…"
+              running: block.kind === "making" && answer.generating && answer.active
+            }
             // A picture inside the answer (a chart, a diagram), at the
             // column's width at most, with rounded corners.
             Item {
@@ -839,7 +803,8 @@ Item {
     // Google: the answer's pictures, then Copy and the search in the
     // browser (its sources are the chips under each block).
     RowLayout {
-      visible: answer.google && !answer.busy && answer.searchUrl !== ""
+      // Not under an image Google made (it has its own download).
+      visible: answer.google && !answer.busy && answer.searchUrl !== "" && !answer.madeImage
       Layout.fillWidth: true
       Rectangle {
         visible: answer.text !== "" && !answer.needsSignin && !answer.blocked
@@ -956,54 +921,15 @@ Item {
     }
   }
 
-  // An image shown large, over the answer: as big as fits, its download
-  // button, and a close button (or Esc, or a click outside it).
-  Rectangle {
-    visible: answer.expandedImage !== ""
-    anchors.fill: parent
-    anchors.margins: -answer.surfacePadding + 6
-    z: 50
-    radius: 24
-    color: Qt.rgba(0, 0, 0, 0.88)
-    MouseArea { anchors.fill: parent; onClicked: answer.expandedImage = "" }
-    Image {
-      id: large
-      anchors.fill: parent
-      anchors.margins: 18
-      source: answer.expandedImage ? "file://" + answer.expandedImage : ""
-      fillMode: Image.PreserveAspectFit
-      asynchronous: true
-      smooth: true
-      mipmap: true
-      MouseArea { anchors.centerIn: parent; width: large.paintedWidth; height: large.paintedHeight }
-    }
-    Row {
-      anchors.right: parent.right
-      anchors.top: parent.top
-      anchors.margins: 12
-      spacing: 8
-      DownloadButton { answer: answerView; file: answer.expandedImage }
-      Rectangle {
-        width: 34
-        height: 34
-        radius: 17
-        color: answer.host.theme.solid(closeMouse.containsMouse ? "stronger" : "raised")
-        Text {
-          anchors.centerIn: parent
-          text: "󰅖"
-          color: answer.host.theme.text
-          font.family: answer.host.theme.fontFamily
-          font.pixelSize: answer.host.theme.px(17)
-        }
-        HoverHandler { cursorShape: Qt.PointingHandCursor }
-        MouseArea {
-          id: closeMouse
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: answer.expandedImage = ""
-        }
-      }
+  // An image shown large, over everything on the screen (see
+  // google/ImageViewer).
+  LazyLoader {
+    active: answer.expandedImage !== ""
+    ImageViewer {
+      answer: answerView
+      file: answer.expandedImage
+      screen: answer.QsWindow.window ? answer.QsWindow.window.screen : null
+      onDismissed: answer.expandedImage = ""
     }
   }
 }

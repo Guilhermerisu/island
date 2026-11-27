@@ -15,6 +15,7 @@
 //     kind text | heading | item (level?, marker?) | quote | code (lang, rich)
 //        | math (a formula on its own: text, rich)
 //        | generated (an image Google made: src, width, height)
+//        | making (where an image being made will be)
 //        | table (rows, header) | image (src) | map (src, legend)
 //        | products (items: title, price, store, img, href, note?)
 //        | places (items: name, rating, reviews, category, info, note, img,
@@ -426,9 +427,14 @@
     }
     // An image Google made for the request: its box (id "aim-img-…"), with
     // the picture at full size embedded in the page.
+    // While it's being made, a "making" block holds its place.
     if (/^aim-img-/.test(n.id || "")) {
       const pic = [...n.querySelectorAll("img")].find(i => i.naturalWidth > 0 && i.checkVisibility());
-      if (pic) push({ kind: "generated", src: img(pic), width: pic.naturalWidth, height: pic.naturalHeight });
+      // (Its original file, when the page links it too: it can beat the
+      // embedded copy, which is recompressed.)
+      const linked = [...n.querySelectorAll("img")].map(img).find(u => /^https:\/\//.test(u)) || "";
+      if (pic) push({ kind: "generated", src: img(pic), original: linked, width: pic.naturalWidth, height: pic.naturalHeight });
+      else push({ kind: "making" });
       return;
     }
     // A picture in the answer (a chart, a diagram): not the carousel's, a
@@ -546,6 +552,12 @@
   while (tail > 0 && !(blocks[tail - 1].cites || []).length && /^(text|item)$/.test(blocks[tail - 1].kind)) tail--;
   const invite = blocks.findIndex((b, k) => k >= tail && isText(b) && /[:?]\s*$/.test(b.text));
   if (invite >= 0) blocks.length = invite;
+  const made = blocks.map(b => b.kind).lastIndexOf("generated");
+  if (made >= 0) {
+    let end = blocks.length;
+    while (end > made + 1 && !(blocks[end - 1].cites || []).length && /^(text|item)$/.test(blocks[end - 1].kind)) end--;
+    blocks.length = end;
+  }
   const OFFER = /\b(posso|poderia|quer que eu|me (diga|informe|conte|fale)|se (você|voce) (me )?(disser|informar|contar|quiser)|gostaria que eu|i can|i could|let me know|tell me|would you like|if you (tell|let) me|puedo|podr[ií]a|d[ií]me|si me (dices|indicas)|quieres que)\b/i;
   while (isText(blocks[blocks.length - 1]) && !(blocks[blocks.length - 1].cites || []).length && OFFER.test(blocks[blocks.length - 1].text)) blocks.pop();
   // Unless that's all Google said: no answer before it (a line or two, no

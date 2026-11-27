@@ -9,8 +9,8 @@ the same search is one click away in the user's own browser, at "url".
   overview.py [--light|--dark] "question"
       prints the result as one line of JSON:
       {state, blocks, sources, links, photos, url}
-      While Google makes an image, a line {"state": "generating", "label"}
-      comes first.
+      While Google makes an image, a line {"state": "generating", "label",
+      "blocks"} comes first: just a "making" block, where the image will be.
       state: "ok", "none" (no AI answer for this search), "blocked" (Google
       asked for a captcha), "signin" (this needs a Google account, as making
       images does: Google's words in "message"), "missing" (WebKitGTK isn't
@@ -73,7 +73,7 @@ CACHE_ENTRIES = 20
 CACHE_TTL = 15 * 60
 PICTURE_MAX = 900 << 10
 ICON_MAX = 64 << 10
-MADE_MAX = 2560 << 10                # an image Google made, at full size
+MADE_MAX = 2800 << 10                # an image Google made, at full size
 PHOTOS = 10
 
 
@@ -220,7 +220,11 @@ def save_answer(query, result, light, account=None):
     for block in result.get("blocks", []):
         kind = block.get("kind")
         if kind == "generated":
-            block["src"] = picture(block.get("src"), MADE_MAX)
+            # The page's embedded copy, or its linked original when that's
+            # bigger (the embedded one is recompressed).
+            embedded, original = fetch(block.get("src"), MADE_MAX), fetch(block.pop("original", ""), MADE_MAX)
+            best = original if original and (not embedded or len(original) > len(embedded)) else embedded
+            block["src"] = keep(block.get("src") or "", best) if best else ""
             if not block["src"]:
                 continue
         elif kind in ("map", "image"):
@@ -673,7 +677,12 @@ def main(argv):
         if result.get("generating") and not poll["making"]:
             poll["making"] = True
             mark("making an image")
-            emit({"state": "generating", "label": result["generating"] if result["generating"] != "…" else "", "url": url})
+            # With the answer so far (its text, where the image will be), so
+            # the island shows it now; pictures and icons come with the end.
+            # Only the image's place for now: its text ("Here's the image")
+            # comes with the image.
+            emit({"state": "generating", "label": result["generating"] if result["generating"] != "…" else "",
+                  "blocks": [{"kind": "making", "text": "", "cites": []}], "url": url})
         if result.get("generating"):
             poll["still"] = 0
             return
