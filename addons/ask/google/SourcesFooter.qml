@@ -13,8 +13,9 @@ Item {
   signal opened()
   id: sourcesFooter
   // Only under an answer, not a notice (see AnswerView's notice).
-  // Under a finished answer (not a notice, nor one Google still writes).
-  visible: !answer.notice && !answer.streaming && answer.written
+  // Under a finished answer (not a notice, nor one Google still writes);
+  // under a quiz from the moment it's known (it's played as it comes).
+  visible: !answer.notice && ((!answer.streaming && answer.written) || (!!answer.quizItem && answer.quizItem.visible))
   // Sources: the answer's source cards, else the sites it cites.
   readonly property var sites: {
     var seen = {}, out = []

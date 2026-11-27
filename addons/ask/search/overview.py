@@ -7,11 +7,11 @@ browser is driven by automation. overview.js reads the answer off the page;
 the same search is one click away in the user's own browser, at "url".
 Every page goes out by one address (see one_address_proxy).
 
-  overview.py [--account N] [--light|--dark] "question"
+  overview.py [--account N] [--fresh] [--light|--dark] "question"
       prints the result as one line of JSON:
       {state, blocks, sources, links, photos, url}
       As one of the profile's accounts (its index, Google's authuser), in
-      the island's look. While Google writes, lines {"state": "partial", …}
+      the island's look; --fresh skips the saved answer. While Google writes, lines {"state": "partial", …}
       come first: the answer so far, its pictures "pending" where they'll
       be. While Google makes an image, a line {"state": "generating",
       "label", "blocks"}: just a "making" block, where the image will be.
@@ -265,7 +265,9 @@ def pending(result):
         if isinstance(value, list):
             return [mark_pictures(v) for v in value]
         return value
-    partial = mark_pictures({k: v for k, v in result.items() if k not in ("images", "imageSlots", "loaded", "length", "done", "generating")})
+    # (Google's mark that it's done goes along: not yet, with the words all
+    # written, it's still making something, a quiz say.)
+    partial = mark_pictures({k: v for k, v in result.items() if k not in ("images", "imageSlots", "loaded", "length", "generating")})
     partial["photos"] = ["pending"] * min(max(len(result.get("images") or []), result.get("imageSlots") or 0), PHOTOS)
     partial["links"] = partial.get("links") or []
     partial["state"] = "partial"
@@ -288,8 +290,33 @@ def drop_unsaved(result):
     return result
 
 
-def save_answer(query, result, light, account=None):
-    """Save the answer's pictures (into result, as file paths) and the answer."""
+# Blocks that are live or made for each asking (a quiz, an image Google
+# made): an answer holding one is never saved, so asking again brings a new
+# one.
+INTERACTIVE = ("quiz", "generated", "making")
+
+
+def brief(result):
+    """A short note with nothing to back it (a daily limit reached, "can't
+    make images"): a few short paragraphs, no sources, citations or
+    pictures (as the island's AnswerView tells a notice). Never saved:
+    asking again should try again."""
+    blocks = result.get("blocks") or []
+    if not blocks or len(blocks) > 3 or result.get("sources") or result.get("links") or result.get("images"):
+        return False
+    if any(b.get("kind") != "text" or b.get("cites") for b in blocks):
+        return False
+    return sum(len(b.get("text") or "") for b in blocks) < 300
+
+
+def save_answer(query, result, light, account=None, keep=True):
+    """Save the answer's pictures (into result, as file paths) and the answer
+    (not one with something made for each asking: see INTERACTIVE; nor a
+    short notice: see brief; nor one `keep` is false for: one about
+    pictures, the same words alone being another question, or a
+    conversation's later answer)."""
+    cacheable = keep and not any(b.get("kind") in INTERACTIVE for b in result.get("blocks") or []) \
+        and not brief(result)
     entry = os.path.join(CACHE, cache_key(query, light, account))
     shutil.rmtree(entry, ignore_errors=True)
     prune_cache(room=ENTRY_MAX)
@@ -391,6 +418,8 @@ def save_answer(query, result, light, account=None):
         source["icon"] = keep(*found) if found else picture(source.get("icon"), ICON_MAX)
         source.pop("thumb", None)
 
+    if not cacheable:
+        return
     text = json.dumps(result, ensure_ascii=False)
     if len(text.encode()) <= 64 << 10:
         with open(os.path.join(entry, "answer.json"), "w", encoding="utf-8") as f:
@@ -949,7 +978,8 @@ def read_answer(query, light, account, url, view=None):
     window.add(view)
     window.show_all()
 
-    poll = {"shape": None, "still": 0, "waited": 0, "started": False, "last": None, "final": None, "making": False, "shown": None}
+    fresh_poll = {"shape": None, "still": 0, "waited": 0, "started": False, "last": None, "final": None, "making": False, "shown": None}
+    poll = dict(fresh_poll, t0=time.time())
 
     # Settles the search once: the first outcome wins and the loop ends;
     # saving and printing come after it, never inside a poll's callback.
@@ -962,6 +992,21 @@ def read_answer(query, light, account, url, view=None):
                 last_touches()
         return False
 
+    # A wait's end or its fallback, whichever comes first, closes the round
+    # once: the other, late, would cut short what follows on a page kept
+    # open (a quiz, choices): the wait for the island's pick, or the next
+    # round.
+    def round_ender():
+        began = poll["t0"]
+        ended = [False]
+
+        def end():
+            if not ended[0] and poll["t0"] == began and Gtk.main_level():
+                ended[0] = True
+                Gtk.main_quit()
+            return False
+        return end
+
     def last_touches():
         if any(b.get("kind") == "map" for b in poll["final"].get("blocks") or []):
             sharpen_map()
@@ -973,7 +1018,12 @@ def read_answer(query, light, account, url, view=None):
     # until they're in (see PHOTOS_SCRIPT), then the answer's read again,
     # with them.
     def await_photos():
+        end = round_ender()
+        began = poll["t0"]
+
         def reread(view_, task):
+            if poll["t0"] != began:
+                return
             try:
                 again = json.loads(view_.evaluate_javascript_finish(task).to_string())
                 if again.get("state") == "ok":
@@ -990,28 +1040,31 @@ def read_answer(query, light, account, url, view=None):
             view_.evaluate_javascript(script, -1, None, None, None, reread)
         view.call_async_javascript_function(PHOTOS_SCRIPT, -1, None, None, None, None, waited)
         # Never held up by it: the answer goes as it was read.
-        GLib.timeout_add(6000, lambda: Gtk.main_quit() or False)
+        GLib.timeout_add(6000, end)
 
     # The map, sharp: the page draws it from tiles at twice the density it
     # shows them (pins and labels in them), at blob: addresses only it can
     # read. Brought into view (tiles load as they're seen), given a moment
     # to cover it, then put together here, at their density.
     def sharpen_map():
+        end = round_ender()
+        final = poll["final"]
+
         def done(view_, task):
             try:
                 drawn = view_.call_async_javascript_function_finish(task).to_string()
             except GLib.Error:
                 drawn = ""
             if drawn.startswith("data:image/"):
-                for block in poll["final"].get("blocks") or []:
+                for block in final.get("blocks") or []:
                     if block.get("kind") == "map":
                         block["src"] = drawn
                         break
             mark("map %s" % ("sharp" if drawn.startswith("data:") else "as the page has it"))
-            Gtk.main_quit()
+            end()
         view.call_async_javascript_function(MAP_SCRIPT, -1, None, None, None, None, done)
         # Never held up by it: the answer goes with the page's map.
-        GLib.timeout_add(4000, lambda: Gtk.main_quit() or False)
+        GLib.timeout_add(4000, end)
 
     def read(view_, task):
         if poll["final"] is not None:
@@ -1019,6 +1072,10 @@ def read_answer(query, light, account, url, view=None):
         try:
             result = json.loads(view_.evaluate_javascript_finish(task).to_string())
         except (GLib.Error, ValueError):
+            return
+        # (After "another quiz": only the conversation's new answer. A page
+        # with none yet, Google's check, say, is read as ever.)
+        if poll.get("after_turns") and (result.get("turns") or 0) <= poll["after_turns"]:
             return
         poll["last"] = result
         # An image being made: the island shows that while it waits.
@@ -1043,7 +1100,8 @@ def read_answer(query, light, account, url, view=None):
             # (Its photos too: Google adds the carousel's one by one, after
             # the words can be all there.)
             shape = (result.get("length"), len(result.get("sources") or []),
-                     len(result.get("images") or []), result.get("imageSlots") or 0)
+                     len(result.get("images") or []), result.get("imageSlots") or 0,
+                     sum(len(b.get("questions") or []) for b in result.get("blocks") or [] if b.get("kind") == "quiz"))
             poll["still"] = poll["still"] + 1 if shape == poll["shape"] else 0
             poll["shape"] = shape
             # Done once Google adds what it adds under a finished answer (its
@@ -1051,7 +1109,28 @@ def read_answer(query, light, account, url, view=None):
             # ~0.75s; failing both, ~6s with nothing new (it can pause a few
             # seconds mid-answer). (The page's data-complete flag is set on
             # the first chunk already: no use.)
-            if ((result.get("done") or shape[1] > 0) and poll["still"] >= 5) or poll["still"] >= 40:
+            # A quiz Google's still making (a question at a time, for half a
+            # minute or so) holds the answer open; its questions go out as
+            # they're done.
+            quizzes = [b for b in result.get("blocks") or [] if b.get("kind") == "quiz"]
+            # (Not past ~60s with no question: Google gave up making it.)
+            # After "another quiz", one is on its way even before its box is
+            # set out: Google can mark its line ("Here's a new quiz") done
+            # first.
+            quizzing = (any(b.get("loading") for b in quizzes) or (poll.get("want_quiz") and not quizzes)) \
+                and time.time() - poll["begun"] < 60
+            if quizzing:
+                poll["still"] = 0
+            # With a quiz, ~10s with no new question (Google takes a second
+            # or two over each, 25 at most, the last ones slower); meanwhile
+            # past the usual time limit (see time_up).
+            settle = 66 if quizzes else 5
+            poll["quizzing"] = quizzing or bool(quizzes)
+            # Without Google's mark that it's done, ~20s with nothing new
+            # (it can think a while before setting out a quiz); with it, ~6s
+            # at most.
+            fallback = max(40, settle) if result.get("done") else max(133, settle)
+            if not quizzing and (((result.get("done") or shape[1] > 0) and poll["still"] >= settle) or poll["still"] >= fallback):
                 mark("answer done")
                 finish(result)
             # The answer so far, each time it grows: its carousel, map and
@@ -1105,21 +1184,82 @@ def read_answer(query, light, account, url, view=None):
     view.connect("load-changed", on_load)
     view.connect("load-failed", on_fail)
     view.load_uri(search_url(query, ai=True, account=account))
-    def time_up():
-        if poll["making"] and time.time() - T0 < TIMEOUT_MAKING:
-            return True                          # making an image: keep waiting
+    def time_up(t0):
+        if poll["t0"] != t0:
+            return False                         # (a round since)
+        if (poll["making"] or poll.get("quizzing")) and time.time() - t0 < TIMEOUT_MAKING:
+            return True                          # making an image or a quiz: keep waiting
         return finish(poll["last"])
-    GLib.timeout_add_seconds(TIMEOUT, time_up)
+    GLib.timeout_add_seconds(TIMEOUT, time_up, poll["t0"])
     Gtk.main()
+    result = deliver(query, light, account, url, poll)
 
+    # A quiz stays playable on Google's page: kept open while the island
+    # shows it, for its "Create another quiz" (Google makes the next in the
+    # same conversation, so never the same one). The island says "another"
+    # on stdin; stdin closing (the answer closed) ends it.
+    while has_quiz(result) and not sys.stdin.isatty() and read_command(GLib, Gtk) == "another":
+        turns = result.get("turns") or 1
+        view.evaluate_javascript(ANOTHER_QUIZ, -1, None, None, None, None)
+        poll.clear()
+        poll.update(fresh_poll, t0=time.time(), after_turns=turns)
+        poll["started"] = True
+        poll["want_quiz"] = True
+        # (A conversation's later answers are never saved: they'd come
+        # back for the first question.)
+        GLib.timeout_add(150, tick)
+        GLib.timeout_add_seconds(TIMEOUT, time_up, poll["t0"])
+        Gtk.main()
+        result = deliver(query, light, account, url, poll, keep=False)
+    return 0
+
+
+def has_quiz(result):
+    return any(b.get("kind") == "quiz" for b in result.get("blocks") or [])
+
+
+# Google's own "Create another quiz", the last button in the latest quiz
+# (after "Explain my results").
+ANOTHER_QUIZ = """(() => {
+  const key = [...document.querySelectorAll("[data-answer-key-container]")].pop();
+  const root = key && (key.closest("[data-skip-canvas-highlight]") || key.parentElement.parentElement);
+  const last = root && [...root.querySelectorAll("button")].filter(b => !b.hasAttribute("data-mcq-index") && !b.getAttribute("aria-controls")).pop();
+  if (last) last.click();
+  return !!last;
+})()"""
+
+
+def read_command(GLib, Gtk):
+    """A line from the island on stdin, or None once it's closed."""
+    got = {"line": None}
+
+    def ready(fd, condition):
+        data = os.read(fd, 4096) if condition & GLib.IO_IN else b""
+        got["line"] = data.decode("utf-8", "replace").strip() if data else None
+        Gtk.main_quit()
+        return False
+    GLib.io_add_watch(sys.stdin.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, ready)
+    Gtk.main()
+    return got["line"]
+
+
+def deliver(query, light, account, url, poll, keep=True):
+    """The answer as read, finished: cut to what's whole, its pictures
+    saved, printed."""
     result = poll["final"] or poll["last"] or {"state": "none"}
     for key in ("loaded", "length", "done", "generating", "imageSlots"):
         result.pop(key, None)
+    # A quiz as far as Google got with it (none if it made no question).
+    if result.get("blocks"):
+        result["blocks"] = [b for b in result["blocks"] if b.get("kind") != "quiz" or b.get("questions")]
+        for b in result["blocks"]:
+            if b.get("kind") == "quiz":
+                b["loading"] = False
     result["url"] = url
     if result.get("state") == "ok":
         # The cache is a nicety: if saving fails, the answer still shows.
         try:
-            save_answer(query, result, light, account)
+            save_answer(query, result, light, account, keep)
         except Exception as e:  # noqa: BLE001
             print("[cache] %s" % e, file=sys.stderr, flush=True)
             # Pictures not saved don't go out as addresses (the island shows
@@ -1127,7 +1267,7 @@ def read_answer(query, light, account, url, view=None):
             result = drop_unsaved(result)
     mark("answer sent")
     emit(result)
-    return 0
+    return result
 
 
 def main(argv):
@@ -1155,14 +1295,17 @@ def main(argv):
     if args[:1] == ["--signout"]:
         emit({"accounts": sign_out()})
         return 0
-    # As one of the profile's accounts (its index, Google's authuser).
-    account = None
-    if args[:1] == ["--account"] and len(args) > 1:
-        account = args[1] if args[1].isdigit() else None
-        args = args[2:]
-    # The island's look, so pages (and Google's code colours) match it.
-    light = args[:1] == ["--light"]
-    if args[:1] in (["--light"], ["--dark"]):
+    # Options, in any order: as one of the profile's accounts (its index,
+    # Google's authuser); past the saved answer (Google's made anew: another
+    # quiz); in the island's look (pages, and Google's code colours, match).
+    account, fresh, light = None, False, False
+    while args[:1] and args[0].startswith("--"):
+        if args[0] == "--account" and len(args) > 1:
+            account = args[1] if args[1].isdigit() else None
+            args = args[2:]
+            continue
+        fresh = fresh or args[0] == "--fresh"
+        light = args[0] == "--light" or (light and args[0] != "--dark")
         args = args[1:]
     query = " ".join(args).strip()
     url = search_url(query)
@@ -1170,7 +1313,7 @@ def main(argv):
         emit({"state": "error", "error": "nothing to search", "url": url})
         return 1
     _lock = only_search()
-    answer = cached(query, light, account)
+    answer = None if fresh else cached(query, light, account)
     if answer:
         emit(answer)
         return 0

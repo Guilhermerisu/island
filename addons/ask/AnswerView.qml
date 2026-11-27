@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Effects
 import QtQuick.Layouts
+import QtQuick.Window
 import Quickshell
 import Quickshell.Io
 import Quickshell.Widgets
@@ -81,6 +82,13 @@ Item {
   property bool streaming: false
   // Written out quickly (a saved answer: no waiting on Google to pace).
   property bool quickTyping: false
+  // Google's mark that it's done, as the answer streams in; not yet, with
+  // the words all written, for a moment: it's making something more.
+  property bool googleDone: false
+  property bool stillMaking: false
+  readonly property bool awaiting: streaming && written && !googleDone
+  onAwaitingChanged: if (awaiting) makingLater.restart(); else { makingLater.stop(); stillMaking = false }
+  Timer { id: makingLater; interval: 1500; onTriggered: answer.stillMaking = answer.awaiting }
   // The block being written out (those before it are); past the last, all.
   property int typingAt: 0
   readonly property bool written: typingAt >= blockModel.count
@@ -199,9 +207,42 @@ Item {
     host.view = "menu"
   }
 
-  function start(q) {
+  // The answer's quiz, if it has one (see QuizBlock): the answer grows to
+  // show it whole.
+  property Item quizItem: null
+  // Brings `item` whole into view (its bottom, without losing its top).
+  function reveal(item) {
+    // (Every block carries a quiz, hidden unless it is one: only a shown
+    // one is brought into view.)
+    if (!item || !item.visible) return
+    var y = item.mapToItem(scroller.contentItem, 0, 0).y
+    var to = scroller.contentY
+    if (y + item.height > to + scroller.height) to = y + item.height - scroller.height
+    if (y < to) to = y
+    scroller.glideTo(to)
+  }
+  // `fresh`: past the saved answer (a new quiz, say: Google makes another).
+  function start(q, fresh) {
     searchedAs = ask.account ? ask.account.index : -1
     question = String(q || "").trim()
+    clear()
+    if (!question || !provider) return
+    busy = true
+    runner.running = false
+    launch(fresh)
+  }
+  // Another quiz, Google's own (its "Create another quiz" on the page the
+  // search keeps open for it: never the same one), the answer cleared for
+  // it; the page gone (a saved answer), the question asked anew.
+  function anotherQuiz() {
+    if (!runner.running) { start(question, true); return }
+    clear()
+    busy = true
+    runner.write("another\n")
+  }
+  // A clean slate for an answer.
+  function clear() {
+    quizItem = null
     text = ""
     error = ""
     sources = []
@@ -213,6 +254,7 @@ Item {
     needsSignin = false
     generating = false
     streaming = false
+    googleDone = false
     quickTyping = false
     blockModel.clear()
     typingAt = 0
@@ -224,13 +266,13 @@ Item {
     sourcesOpen = false
     scroller.scrollTo(0)
     photoCarousel.reset()
-    if (!question || !provider) return
-    busy = true
-    runner.running = false
+  }
+  function launch(fresh) {
     if (provider.cli === "google") {
       searchUrl = "https://www.google.com/search?q=" + encodeURIComponent(question)
       runner.command = ["python3", ask.overviewScript]
         .concat(ask.signedIn && ask.account ? ["--account", String(ask.account.index)] : [])
+        .concat(fresh ? ["--fresh"] : [])
         .concat([host.theme.isLight ? "--light" : "--dark", question])
     } else if (provider.cli === "claude") {
       var claudeModel = String(ask.claudeModel || "haiku")
@@ -308,6 +350,7 @@ Item {
     // A saved answer is written out quickly (it's all there already).
     quickTyping = !!result.cached
     if (result.state === "partial") {
+      googleDone = !!result.done
       setBlocks(result.blocks || [])
       sources = (result.sources || []).filter(function(s) { return (s.link || s.href) && (s.site || s.title) })
       images = result.photos || []
@@ -445,9 +488,17 @@ Item {
   Process {
     id: runner
     workingDirectory: "/tmp"
+    // (Google's search, a quiz on its page, takes "another" here; the
+    // AIs' tools get none: one would wait on it.)
+    stdinEnabled: answer.google
     stdout: SplitParser { onRead: function(line) { answer.handle(line) } }
     stderr: StdioCollector { id: runnerErr; waitForEnd: true }
     onExited: function(code) {
+      // Google's search ending without its answer (stopped, or failed):
+      // said in the log, for working out why.
+      if (answer.google && answer.busy)
+        console.warn("[ask] Google's search ended without its answer (exit " + code + "): "
+          + String(runnerErr.text || "").trim().split("\n").slice(-3).join(" | "))
       if (answer.busy && !answer.text && !answer.error)
         answer.error = code === 0 ? "No answer came back" : (String(runnerErr.text || "").trim().split("\n").pop() || "Couldn't get an answer")
       answer.busy = false
@@ -686,8 +737,11 @@ Item {
       readonly property real inset: answer.google ? 14 : 0
       Layout.leftMargin: -inset
       // An answer that's an image Google made shows whole (the image keeps
-      // to GeneratedImage's height); others scroll past 460.
-      Layout.preferredHeight: Math.min(shownHeight, answer.madeImage ? 760 : 460)
+      // to GeneratedImage's height); one with a quiz shows whole too, the
+      // island stretching as it grows (it's played on screen, unscrolled),
+      // up to the screen's height; others scroll past 460.
+      Layout.preferredHeight: Math.min(shownHeight, answer.madeImage ? 760
+        : answer.quizItem && answer.quizItem.visible ? Screen.height - 220 : 460)
       contentHeight: shownHeight
       clip: true
       boundsBehavior: Flickable.StopAtBounds
@@ -707,6 +761,11 @@ Item {
       readonly property real maxY: Math.max(0, contentHeight - height)
       // Straight to a place (a new answer).
       function scrollTo(y) { contentY = Math.max(0, Math.min(maxY, y)) }
+      function glideTo(y) {
+        keyGlide.stop()
+        keyGlide.to = Math.max(0, Math.min(maxY, y))
+        keyGlide.start()
+      }
       // From the keyboard: gliding there, presses in a row adding up.
       NumberAnimation { id: keyGlide; target: scroller; property: "contentY"; duration: answer.host.theme.scaled(150); easing.type: Easing.OutCubic }
       function glideBy(dy) {
@@ -815,7 +874,7 @@ Item {
             // Text, headings, list items (numbered, nested), quotes and code:
             // one line of text, rich (bold, italics) when it has any.
             Item {
-              visible: block.kind !== "table" && block.kind !== "image" && block.kind !== "code" && block.kind !== "products" && block.kind !== "places" && block.kind !== "map" && block.kind !== "generated" && block.kind !== "making"
+              visible: block.kind !== "table" && block.kind !== "image" && block.kind !== "code" && block.kind !== "products" && block.kind !== "places" && block.kind !== "map" && block.kind !== "generated" && block.kind !== "making" && block.kind !== "quiz"
               width: parent.width
               height: visible ? blockText.implicitHeight : 0
               // A quote's bar.
@@ -861,6 +920,7 @@ Item {
             MapBlock { answer: answerView; block: parent; width: parent.width }
             ProductShelf { answer: answerView; block: parent; width: parent.width }
             GeneratedImage { answer: answerView; block: parent }
+            QuizBlock { answer: answerView; block: parent; width: parent.width }
             // An image being made: a pill with Google's line (if it gave one)
             // where the image will be (see google/GeneratingPill).
             GeneratingPill {
@@ -925,6 +985,15 @@ Item {
             }
           }
         }
+        // Google still at it with the words all written (no mark it's done
+        // for a moment): a quiz on its way. Its pill, where it'll be.
+        GeneratingPill {
+          visible: answer.stillMaking && !(answer.quizItem && answer.quizItem.visible)
+          height: visible ? implicitHeight : 0
+          answer: answerView
+          text: "Generating quiz…"
+          running: visible && answer.active
+        }
         SourcesFooter {
           id: sourcesFooter
           answer: answerView
@@ -945,10 +1014,11 @@ Item {
     // Google: the search in the browser (or, for a sign-in or Google's
     // check, its button), on the right.
     RowLayout {
-      // Not under an image Google made (it has its own download), nor under a
-      // short note; a sign-in or Google's check keep their button here.
+      // Not under an image Google made (it has its own download), a quiz, nor
+      // a short note; a sign-in or Google's check keep their button here.
       // As soon as the whole answer's in (its writing out may still be going).
       visible: answer.google && !answer.busy && answer.searchUrl !== "" && !answer.madeImage
+        && !(answer.quizItem && answer.quizItem.visible)
         && (!answer.brief || answer.needsSignin || answer.blocked)
       Layout.fillWidth: true
       Item { Layout.fillWidth: true }

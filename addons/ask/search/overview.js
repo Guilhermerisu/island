@@ -25,11 +25,18 @@
 //   images: [src]                                         (the photo carousel)
 // }
 (() => {
-  // Google adds an answer's feedback buttons only once it's written.
-  const answered = () => [...document.querySelectorAll("[aria-label]")].some(e => /^(Boa resposta|Resposta ruim|Good response|Bad response|Buena respuesta|Mala respuesta)$/i.test(e.getAttribute("aria-label").trim()));
+  // Google adds an answer's feedback buttons only once it's written (the
+  // latest answer's: those after it, a conversation holding earlier ones).
+  const answered = () => {
+    const latest = [...document.querySelectorAll('[data-subtree~="aimc"]')].pop();
+    return [...document.querySelectorAll("[aria-label]")].some(e => /^(Boa resposta|Resposta ruim|Good response|Bad response|Buena respuesta|Mala respuesta)$/i.test(e.getAttribute("aria-label").trim())
+      && (!latest || latest.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING));
+  };
   // Nothing read: none to read, or (Google did answer: its buttons are
   // there) the page has changed in a way this no longer reads.
-  const none = () => JSON.stringify({ state: answered() ? "unreadable" : "none", loaded: document.readyState === "complete" });
+  // The conversation's answers so far (a quiz's "another" adds one).
+  const turns = document.querySelectorAll('[data-subtree~="aimc"]').length;
+  const none = () => JSON.stringify({ state: answered() ? "unreadable" : "none", turns, loaded: document.readyState === "complete" });
 
   // --- Helpers ---------------------------------------------------------------
   const abs = h => { try { return h ? new URL(h, location.href).href : "" } catch (e) { return "" } };
@@ -62,8 +69,12 @@
     const say = lines(answerRoot).filter(l => !skip.has(l));
     return JSON.stringify({ state: "signin", loaded: true, message: say[say.length - 1] || "" });
   }
+  // Never past its own turn: a box that also holds an earlier answer (a
+  // conversation going on: another quiz, choices answered) is the
+  // conversation, not this answer.
+  const ownTurn = box => box.querySelectorAll('[data-subtree~="aimc"]').length <= 1;
   let panel = answerRoot;
-  for (let i = 0; i < 8 && panel.parentElement && !panel.querySelector("[data-src-id]"); i++) panel = panel.parentElement;
+  for (let i = 0; i < 8 && panel.parentElement && ownTurn(panel.parentElement) && !panel.querySelector("[data-src-id]"); i++) panel = panel.parentElement;
   if (!panel.querySelector("[data-src-id]")) panel = answerRoot;
 
   const answerDone = answered();
@@ -411,9 +422,88 @@
       store: (at >= 0 ? text.slice(at + 1) : text.slice(1)).join(" · "), img: img(a.querySelector("img")), href: abs(a.getAttribute("href")) };
   };
 
+  // --- Quizzes: Google's own, made a question at a time after the words -----
+  // Found by their answer key; each question by its index, its options by
+  // theirs, each option's own line beside it (why it's right or wrong), its
+  // hint by the button that opens it. Which option is right comes from the
+  // key ("1. B) …"), in any language.
+  // (The latest answer's only: a conversation holds earlier ones, "another
+  // quiz" after a quiz.)
+  const quizRoots = new Set([...panel.querySelectorAll("[data-answer-key-container]")]
+    .map(key => key.closest("[data-skip-canvas-highlight]") || key.parentElement.parentElement)
+    .filter(root => answerRoot.contains(root) || root.contains(answerRoot) || (answerRoot.compareDocumentPosition(root) & Node.DOCUMENT_POSITION_FOLLOWING)));
+  const readQuiz = root => {
+    const leafText = e => e ? e.textContent.replace(/\s+/g, " ").trim() : "";
+    const keyText = leafText(root.querySelector("[data-answer-key-container]"));
+    const key = {};
+    for (const m of keyText.matchAll(/(\d+)\.\s*([A-Z])\)/g)) key[Number(m[1]) - 1] = m[2].charCodeAt(0) - 65;
+    const indices = [...new Set([...root.querySelectorAll("[data-question-index]")].map(e => Number(e.getAttribute("data-question-index"))))].sort((a, b) => a - b);
+    const questions = [];
+    for (const q of indices) {
+      const text = leafText(root.querySelector("#qtext-" + q)).replace(/^\d+\.\s*/, "");
+      const options = [...root.querySelectorAll('button[data-mcq-index][data-question-index="' + q + '"]')]
+        .sort((a, b) => a.getAttribute("data-mcq-index") - b.getAttribute("data-mcq-index"))
+        .map(btn => {
+          const content = document.getElementById(btn.getAttribute("aria-labelledby") || "");
+          const parts = content ? [...content.children] : [];
+          const letter = parts.length ? leafText(parts[0]).replace(/\.$/, "") : "";
+          const label = parts.length > 1 ? parts.slice(1).map(leafText).join(" ") : leafText(content);
+          const holder = btn.parentElement;
+          const feedback = holder ? [...holder.children].filter(c => c !== btn && !(content && c.contains(content))).map(leafText).join(" ").trim() : "";
+          return { letter, text: label, feedback };
+        });
+      // The question's own box (its text's, up to the one holding its options).
+      let box = root.querySelector("#qtext-" + q) || root;
+      while (box !== root && box.parentElement && !box.querySelector('button[data-mcq-index][data-question-index="' + q + '"]')) box = box.parentElement;
+      const hintButton = [...box.querySelectorAll("button[aria-controls]")].find(b => /hint/i.test(b.getAttribute("aria-controls")));
+      // Its hint: the text beside its button (folded away, but there), the
+      // nearest box up holding some besides the button (no styles).
+      const textOf = e => [...e.querySelectorAll("*")].filter(x => !x.children.length && !/^(STYLE|SCRIPT)$/.test(x.tagName) && !x.closest("style, script, button"))
+        .map(x => x.textContent.trim()).filter(Boolean).join(" ").replace(/\s+/g, " ");
+      let hint = "";
+      for (let up = hintButton ? hintButton.parentElement : null, i = 0; up && i < 10 && !hint; up = up.parentElement, i++) {
+        if (up.querySelector("[data-mcq-index], [id^='qtext-']")) break;   // up to the question itself: too far
+        hint = textOf(up);
+      }
+      let answer = key[q];
+      if (answer === undefined) answer = options.findIndex(o => /^(Correto|Correct|Correcto|Richtig|Corretto)\b/i.test(o.feedback));
+      // Only whole questions (Google writes them out a piece at a time).
+      if (text && options.length >= 2 && options.every(o => o.text && o.feedback) && answer >= 0) questions.push({ text, hint, answer, options });
+    }
+    const counter = [...root.querySelectorAll("*")].map(e => e.children.length ? "" : leafText(e)).find(t => /^\d+\s*\/\s*\d+$/.test(t)) || "";
+    const total = Number((counter.match(/\/\s*(\d+)/) || [])[1] || 0);
+    const heading = root.querySelector("[role=heading], [aria-level]");
+    // Being made: there, but no question whole yet.
+    return { kind: "quiz", text: "", title: heading ? leafText(heading) : "", total: Math.max(total, questions.length),
+             loading: !questions.length, questions };
+  };
+
+  const pushQuiz = root => { const quiz = readQuiz(root); if (quiz.loading || quiz.questions.length) push(quiz) };
+  // Before a quiz is there at all, Google marks the box it's making it in
+  // busy (its "Loading quiz…" line in it, no words of the answer): a quiz
+  // in the making. Only then: the mark can stay once the quiz is in.
+  // A map loads in the same kind of busy box (its skeleton grid in it): not
+  // a quiz, and still not once it's failed ("Something went wrong" left in
+  // it), so the page remembers the boxes it has seen a map in.
+  const mapBoxes = window.__islandMapBoxes || (window.__islandMapBoxes = new WeakSet());
+  for (const grid of panel.querySelectorAll("[data-map-skeleton-grid]")) { const box = grid.closest('[aria-busy]'); if (box) mapBoxes.add(box) }
+  const pushMaking = box => { if (!quizRoots.size && !mapBoxes.has(box) && !box.querySelector('[data-artifact-type="map"]')) push({ kind: "quiz", text: "", title: "", total: 0, loading: true, questions: [] }) };
+  // A box skipped whole (buttons' labels, hidden ones) can hold a quiz.
+  const quizzesIn = n => {
+    for (const root of quizRoots) if (root !== n && n.contains(root)) pushQuiz(root);
+    for (const box of n.querySelectorAll('[aria-busy="true"]')) if (![...quizRoots].some(r => r.contains(box))) pushMaking(box);
+  };
   const walk = n => {
     if (n.nodeType === 3) { add(n.textContent); return }
     if (n.nodeType !== 1 || quickBoxes.has(n)) return;
+    if (quizRoots.has(n)) { pushQuiz(n); return }
+    // The page's own status lines (loading, progress, live notes): not the
+    // answer ("Loading quiz…" can show a moment before or after its box is
+    // marked busy).
+    if (n.matches("[role=status], [role=progressbar], [aria-live]:not([aria-live=off])")) return;
+    // Beside a quiz in its own box: Google's lines about making it.
+    if ([...quizRoots].some(r => r.parentElement && r.parentElement.contains(n) && !r.contains(n) && !n.contains(r) && n.textContent.length < 120)) return;
+    if (n.getAttribute("aria-busy") === "true" && ![...quizRoots].some(r => r.contains(n))) { pushMaking(n); return }
     if (/^(SCRIPT|STYLE|BUTTON|TEXTAREA|SVG)$/i.test(n.tagName) || n.hasAttribute("data-src-id")) return;
     // Dialogs (save to Drive, feedback) aren't the answer.
     if (n.matches("[role=dialog], [role=alertdialog], [aria-modal=true], dialog, g-dialog")) return;
@@ -432,7 +522,7 @@
     }
     const disp = getComputedStyle(n).display;
     // display: contents boxes read as invisible to checkVisibility; their children show.
-    if (disp === "none" || (disp !== "contents" && !n.checkVisibility())) return;
+    if (disp === "none" || (disp !== "contents" && !n.checkVisibility())) { quizzesIn(n); return }
     // A shopping carousel: real products only (an id, a name, and a price or
     // a picture; Google marks empty links this way too).
     const tiles = (n.matches("a[data-pid]") ? [n] : n.hasAttribute("data-ignore-copy") ? [...n.querySelectorAll("a[data-pid]")] : [])
@@ -445,7 +535,7 @@
       }
       return;
     }
-    if (n.hasAttribute("data-ignore-copy")) return;                          // labels, buttons, rows
+    if (n.hasAttribute("data-ignore-copy")) { quizzesIn(n); return }         // labels, buttons, rows
     // A code card: language label, the code, and a disclaimer.
     const pres = n.tagName === "PRE" ? [n] : [...n.querySelectorAll("pre")];
     if (pres.length === 1 && !n.querySelector("li, [role=heading]")) {
@@ -636,6 +726,7 @@
   return JSON.stringify({
     generating: making || !!makingLine ? (makingLine ? makingLine.textContent.trim() : "…") : "",
     state: answer.length ? "ok" : answerDone ? "unreadable" : "none",
+    turns,
     loaded: document.readyState === "complete",
     // Google adds the answer's feedback buttons only once it's written.
     done: answerDone,
