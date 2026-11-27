@@ -275,7 +275,9 @@ Item {
     expandedImage = ""
     // A new search starts fresh: sources and the account menu closed, at the
     // top, carousel at its start, nothing selected.
-    selectionOwner = null
+    selFrom = null
+    selTo = null
+    selectionMarks = []
     selection = ""
     accountButton.menuOpen = false
     sourcesOpen = false
@@ -607,18 +609,94 @@ Item {
   function copy() { copyText(text) }
   // The answer's text picked out: its block (one at a time), and a pill
   // beside its end once the drag settles, to copy it or search it anew.
-  property Item selectionOwner: null
+  // A selection across the whole answer (see blockList's drag): from one
+  // point to another ({i: block, p: place in it}), the text in between
+  // picked out block by block: the words of text, headings, items; code
+  // whole (marked); tables, maps, pictures, cards, quizzes left out.
+  property var selFrom: null
+  property var selTo: null
   property string selection: ""
-  function selectionMoved(edit) {
-    if (edit.selectedText !== "") selectionOwner = edit
-    else if (selectionOwner === edit) selectionOwner = null
-    selection = selectionOwner ? selectionOwner.selectedText : ""
+  // Where the selection ends, in the answer: its pill shows there.
+  property point selectionTip: Qt.point(0, 0)
+  // The whole blocks in it (code), as marks over them.
+  property var selectionMarks: []
+  Timer { id: selectionSettled; interval: 350 }
+  // The block and place under a point (in blockList): before a block (the
+  // gap above it), its start; past the last, the last one's end; on a
+  // block without words, its start or end (the nearer).
+  function selectionAt(pt) {
+    var last = null
+    for (var i = 0; i < blockRepeater.count; i++) {
+      var it = blockRepeater.itemAt(i)
+      if (!it || !it.visible) continue
+      if (pt.y < it.y) return { i: i, p: 0 }
+      if (pt.y <= it.y + it.height) {
+        if (it.textEdit) {
+          var q = it.textEdit.mapFromItem(blockList, pt.x, pt.y)
+          return { i: i, p: it.textEdit.positionAt(q.x, q.y) }
+        }
+        return { i: i, p: pt.y < it.y + it.height / 2 ? 0 : 1 }
+      }
+      last = { i: i, p: it.textEdit ? it.textEdit.length : 1 }
+    }
+    return last
+  }
+  function showSelection() {
+    var a = selFrom, b = selTo
+    if (!a || !b) return
+    if (b.i < a.i || (b.i === a.i && b.p < a.p)) { var t = a; a = b; b = t }
+    var parts = [], marks = [], tip = null
+    for (var i = 0; i < blockRepeater.count; i++) {
+      var it = blockRepeater.itemAt(i)
+      if (!it) continue
+      var within = i >= a.i && i <= b.i
+      if (it.textEdit) {
+        var from = i === a.i ? a.p : 0, to = i === b.i ? b.p : it.textEdit.length
+        if (!within || to <= from) { it.textEdit.deselect(); continue }
+        it.textEdit.select(from, to)
+        // (What shows picked, as is: getText can drop a letter at a bold
+        // word's edge in rich text.)
+        // (A list's mark, spaced with non-breaking spaces to show, as
+        // "• " in plain text.)
+        var picked = it.textEdit.selectedText.replace(/[\u2029\u2028]/g, "\n").replace(/\u00a0/g, " ")
+        if (it.kind === "item") picked = picked.replace(/^(\S+) {2}/, "$1 ")
+        parts.push({ text: picked, item: it.kind === "item" })
+        var r = it.textEdit.positionToRectangle(to)
+        tip = it.textEdit.mapToItem(answer, r.x, r.y + r.height)
+      } else if (it.wholeCopy && within && !(i === a.i && a.p === 1) && !(i === b.i && b.p === 0)) {
+        parts.push({ text: it.plainCopy(), item: false })
+        marks.push({ x: it.x, y: it.y, width: it.width, height: it.height })
+        tip = it.mapToItem(answer, it.width / 2, it.height)
+      }
+    }
+    // Paragraphs apart by a blank line; a list's items, a line each.
+    var text = ""
+    parts.forEach(function(part, k) {
+      if (k > 0) text += part.item && parts[k - 1].item ? "\n" : "\n\n"
+      text += part.text
+    })
+    selectionMarks = marks
+    selection = text
+    if (tip) selectionTip = tip
     selectionSettled.restart()
   }
-  Timer { id: selectionSettled; interval: 350 }
+  // A double click on a block's words: the word under it.
+  function selectWordAt(index, edit, x, y) {
+    clearSelection()
+    edit.cursorPosition = edit.positionAt(x, y)
+    edit.selectWord()
+    selFrom = { i: index, p: edit.selectionStart }
+    selTo = { i: index, p: edit.selectionEnd }
+    showSelection()
+  }
   function clearSelection() {
-    if (selectionOwner) selectionOwner.deselect()
-    selectionOwner = null
+    for (var i = 0; i < blockRepeater.count; i++) {
+      var it = blockRepeater.itemAt(i)
+      if (it && it.textEdit) it.textEdit.deselect()
+    }
+    selFrom = null
+    selTo = null
+    selectionMarks = []
     selection = ""
   }
   function copyText(t) {
@@ -844,6 +922,24 @@ Item {
         lineHeight: answer.google ? 1.2 : 1.1
       }
 
+      // The selection's whole blocks (code), marked.
+      Item {
+        x: blockList.x
+        y: blockList.y
+        z: 1
+        Repeater {
+          model: answer.selectionMarks
+          delegate: Rectangle {
+            required property var modelData
+            x: modelData.x - 4
+            y: modelData.y - 4
+            width: modelData.width + 8
+            height: modelData.height + 8
+            radius: 14
+            color: answer.host.theme.withAlpha(answer.host.theme.text, 0.12)
+          }
+        }
+      }
       // Google: block by block, like the search page: headings, paragraphs,
       // bullets and code, each followed by a chip for its sources ("Wikipedia
       // +2"), which opens the first of them.
@@ -853,6 +949,47 @@ Item {
         x: scroller.inset
         width: scroller.width - scroller.inset - answer.gutter
         spacing: 12
+        // A drag selects the answer's text, from block to block, scrolling
+        // on at the edges; a double click, a word; a click, none.
+        property point dragScene: Qt.point(0, 0)
+        function dragTo(scenePoint) {
+          dragScene = scenePoint
+          var at = answer.selectionAt(blockList.mapFromItem(null, scenePoint.x, scenePoint.y))
+          if (at) { answer.selTo = at; answer.showSelection() }
+        }
+        DragHandler {
+          id: selectDrag
+          target: null
+          acceptedButtons: Qt.LeftButton
+          dragThreshold: 4
+          onActiveChanged: {
+            if (!active) return
+            answer.clearSelection()
+            answer.selFrom = answer.selectionAt(centroid.pressPosition)
+            blockList.dragTo(centroid.scenePosition)
+          }
+          onCentroidChanged: if (active) blockList.dragTo(centroid.scenePosition)
+        }
+        // Past the answer's top or bottom edge while selecting: scrolled on.
+        Timer {
+          interval: 16
+          repeat: true
+          running: selectDrag.active
+          onTriggered: {
+            var y = scroller.mapFromItem(null, 0, blockList.dragScene.y).y
+            var step = y < 24 ? -Math.min(24, 24 - y) : y > scroller.height - 24 ? Math.min(24, y - scroller.height + 24) : 0
+            if (!step) return
+            var top = Math.max(0, Math.min(scroller.contentHeight - scroller.height, scroller.contentY + step / 2))
+            if (top === scroller.contentY) return
+            scroller.contentY = top
+            blockList.dragTo(blockList.dragScene)
+          }
+        }
+        // (Between the blocks; on a block's words, its own: see blockText.)
+        TapHandler {
+          acceptedButtons: Qt.LeftButton
+          onSingleTapped: if (answer.selection !== "") answer.clearSelection()
+        }
         // The question, as the answer's title (scrolls with it): with the
         // pictures asked about (small, in their own shape; a click shows one
         // large), held in a soft capsule apart from the answer.
@@ -922,11 +1059,18 @@ Item {
         PhotoCarousel { id: photoCarousel; answer: answerView }
         QuickLinks { answer: answerView; width: blockList.width }
         Repeater {
+          id: blockRepeater
           model: blockModel
           delegate: Column {
             id: block
             required property string json
             readonly property var modelData: JSON.parse(json)
+            // For the answer's selection (see showSelection): its words, if
+            // it has some to pick from; or, for code, whole. (Tables, as
+            // maps and pictures, are passed over.)
+            readonly property Item textEdit: textHolder.visible ? blockText : null
+            readonly property bool wholeCopy: kind === "code"
+            function plainCopy() { return modelData.text || "" }
             readonly property var cites: modelData.cites || []
             width: blockList.width
             spacing: 6
@@ -972,6 +1116,7 @@ Item {
             // Text, headings, list items (numbered, nested), quotes and code:
             // one line of text, rich (bold, italics) when it has any.
             Item {
+              id: textHolder
               visible: block.kind !== "table" && block.kind !== "image" && block.kind !== "code" && block.kind !== "products" && block.kind !== "places" && block.kind !== "map" && block.kind !== "generated" && block.kind !== "making" && block.kind !== "quiz" && block.kind !== "choices"
               width: parent.width
               height: visible ? blockText.implicitHeight : 0
@@ -983,20 +1128,23 @@ Item {
                 radius: 1.5
                 color: answer.host.theme.fill("stronger")
               }
-              // Selectable: a drag picks out any part, to copy or search (see
-              // selectionPill); one selection at a time.
+              // Its part of the answer's selection shows here (picked by the
+              // drag over the whole answer: see blockList).
               TextEdit {
                 id: blockText
                 readOnly: true
-                selectByMouse: true
+                selectByMouse: false
                 activeFocusOnPress: false
                 persistentSelection: true
                 selectionColor: answer.host.theme.withAlpha(answer.host.theme.text, 0.28)
                 selectedTextColor: answer.host.theme.text
-                onSelectedTextChanged: answer.selectionMoved(blockText)
-                Connections {
-                  target: answer
-                  function onSelectionOwnerChanged() { if (answer.selectionOwner !== blockText) blockText.deselect() }
+                // Its clicks are its own (the answer's handlers under it
+                // never see them): a click clears the selection, a double
+                // click picks a word. (A drag is the answer's: see blockList.)
+                TapHandler {
+                  acceptedButtons: Qt.LeftButton
+                  onSingleTapped: if (answer.selection !== "") answer.clearSelection()
+                  onDoubleTapped: function(point) { answer.selectWordAt(block.index, blockText, point.position.x, point.position.y) }
                 }
                 HoverHandler { cursorShape: Qt.IBeamCursor }
                 readonly property bool item: block.kind === "item"
@@ -1173,9 +1321,8 @@ Item {
   // Over a selection, once the drag settles: Copy it, or Search it anew.
   Rectangle {
     id: selectionPill
-    readonly property bool shown: answer.selection.trim() !== "" && !!answer.selectionOwner && !selectionSettled.running
-    readonly property rect end: answer.selectionOwner ? answer.selectionOwner.positionToRectangle(answer.selectionOwner.selectionEnd) : Qt.rect(0, 0, 0, 0)
-    readonly property point at: answer.selectionOwner ? answer.selectionOwner.mapToItem(answer, end.x, end.y + end.height) : Qt.point(0, 0)
+    readonly property bool shown: answer.selection.trim() !== "" && !selectDrag.active && !selectionSettled.running
+    readonly property point at: answer.selectionTip
     z: 20
     visible: opacity > 0.01
     opacity: shown ? 1 : 0
