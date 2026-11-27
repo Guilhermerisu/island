@@ -23,6 +23,9 @@ Item {
   property var pluginRegistry: null
   property var barWidgetRegistry: null
   property var barConfig: ({})
+  // Pictures pasted into the search (files, 10 at most), for the question
+  // asked with them (see SearchField's takesImages, Ask).
+  property var searchImages: []
   property string omarchyPath: ""
 
   // The resting island's pills, highest first: a screen recording, an
@@ -275,6 +278,9 @@ Item {
 
   onViewChanged: {
     if (view === "rest" && updateAnnouncePending) Qt.callLater(announceUpdate)
+    // Closed: pictures pasted into the search go (an asked question took
+    // its own already).
+    if (view === "rest") searchImages = []
     surfaceContentReady = false
     switchingSurface = surfaceOpenFor(previousView) && surfaceOpenFor(view)
     previousView = view

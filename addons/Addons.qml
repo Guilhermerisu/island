@@ -404,6 +404,16 @@ Item {
 
   function searchResults(text, results, includeQuestions, includeAddons) {
     var query = text.trim().toLowerCase()
+    // Pictures pasted in: only the rows that ask about them (Ask's), typed
+    // words or not; nothing else would take pictures.
+    if (includeQuestions && (host.searchImages || []).length) {
+      var asking = []
+      for (var k = 0; k < loaded.length; k++) {
+        var picturesRow = loaded[k].launcherRow(text.trim())
+        if (picturesRow) asking.push(Object.assign({ addonRow: true }, picturesRow))
+      }
+      return asking
+    }
     if (!query) return results
     var rows = []
     if (includeAddons) {

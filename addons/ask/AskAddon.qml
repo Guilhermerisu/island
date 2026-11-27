@@ -148,19 +148,29 @@ Addon {
   }
 
   property string question: ""
+  // The pictures asked about with it (pasted into the search; Google only).
+  property var questionImages: []
   function ask(text) {
     text = String(text || "").trim()
-    if (!text) return
+    // (Pictures alone are a question too.)
+    if (!text && !(host.searchImages || []).length) return
     question = text
+    questionImages = (host.searchImages || []).slice()
+    host.searchImages = []
     host.view = "answer"
   }
 
   // The Ask row: first when the text reads like a question.
   function launcherRow(text) {
+    var pictures = (host.searchImages || []).length
+    if (!text && !pictures) return null
     return {
       glyph: provider.glyph, icon: provider.icon || "", tile: provider.tile, ink: provider.ink,
-      label: "Ask " + provider.name, detail: "“" + text + "”",
-      first: looksLikeQuestion(text),
+      label: "Ask " + provider.name,
+      detail: [text ? "“" + text + "”" : "", pictures ? pictures + (pictures > 1 ? " pictures" : " picture") : ""]
+        .filter(function(part) { return part }).join("  ·  "),
+      // First when it reads as a question, or with pictures pasted in.
+      first: looksLikeQuestion(text) || pictures > 0,
       run: function() { askAddon.ask(text) }
     }
   }

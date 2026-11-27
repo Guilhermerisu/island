@@ -226,7 +226,7 @@ Item {
     searchedAs = ask.account ? ask.account.index : -1
     question = String(q || "").trim()
     clear()
-    if (!question || !provider) return
+    if ((!question && !(ask.questionImages || []).length) || !provider) return
     busy = true
     runner.running = false
     launch(fresh)
@@ -275,6 +275,7 @@ Item {
       runner.command = ["python3", ask.overviewScript]
         .concat(ask.signedIn && ask.account ? ["--account", String(ask.account.index)] : [])
         .concat(fresh ? ["--fresh"] : [])
+        .concat([].concat.apply([], (ask.questionImages || []).map(function(f) { return ["--image", f] })))
         .concat([host.theme.isLight ? "--light" : "--dark", question])
     } else if (provider.cli === "claude") {
       var claudeModel = String(ask.claudeModel || "haiku")
@@ -647,6 +648,11 @@ Item {
       visible: answer.google && !answer.thinking
       Layout.fillWidth: true
       Layout.bottomMargin: 6
+      // Reaching into the island's margin on the right, so the search box
+      // ends where the question's capsule does (the answer keeps a gutter
+      // there); the account's photo sits past it (a wider Sign in reaches
+      // no further than a little).
+      Layout.rightMargin: -Math.max(0, Math.min(accountButton.width + spacing - answer.gutter, 16))
       // Over the answer below, for the account menu that opens down onto it.
       z: 10
       spacing: 10
@@ -835,19 +841,72 @@ Item {
         x: scroller.inset
         width: scroller.width - scroller.inset - answer.gutter
         spacing: 12
-        // The question, as the answer's title (scrolls with it).
-        Text {
-          visible: answer.question !== ""
+        // The question, as the answer's title (scrolls with it): with the
+        // pictures asked about (small, in their own shape; a click shows one
+        // large), held in a soft capsule apart from the answer.
+        Rectangle {
+          id: questionCapsule
+          readonly property real pad: answer.host.theme.px(14)
+          readonly property bool pictured: answer.google && (answer.ask.questionImages || []).length > 0
+          // Google's answers keep their question in it; the AIs', a title.
+          readonly property bool capsule: answer.google
+          visible: answer.question !== "" || pictured
           width: blockList.width
-          bottomPadding: 8
-          text: answer.question
-          textFormat: Text.PlainText
-          wrapMode: Text.Wrap
-          color: answer.host.theme.text
-          font.family: answer.host.theme.textFontFamily
-          font.pixelSize: answer.host.theme.size.title1
-          font.weight: Font.DemiBold
+          height: questionColumn.implicitHeight + (capsule ? 2 * pad : 8)
+          radius: answer.host.theme.px(14)
+          color: capsule ? answer.host.theme.fill("subtle") : "transparent"
+          Column {
+            id: questionColumn
+            x: questionCapsule.capsule ? questionCapsule.pad : 0
+            y: questionCapsule.capsule ? questionCapsule.pad : 0
+            width: parent.width - 2 * x
+            spacing: answer.host.theme.px(12)
+            Text {
+              visible: answer.question !== ""
+              width: parent.width
+              text: answer.question
+              textFormat: Text.PlainText
+              wrapMode: Text.Wrap
+              color: answer.host.theme.text
+              font.family: answer.host.theme.textFontFamily
+              font.pixelSize: answer.host.theme.size.title1
+              font.weight: Font.DemiBold
+            }
+            Flow {
+              visible: questionCapsule.pictured
+              width: parent.width
+              spacing: answer.host.theme.px(6)
+              Repeater {
+                model: questionCapsule.pictured ? answer.ask.questionImages : []
+                delegate: ClippingRectangle {
+                  id: asked
+                  required property string modelData
+                  readonly property real tall: answer.host.theme.px(56)
+                  readonly property real shape: askedImage.implicitHeight > 0 ? askedImage.implicitWidth / askedImage.implicitHeight : 1
+                  height: tall
+                  width: Math.min(questionColumn.width, Math.round(tall * shape))
+                  radius: answer.host.theme.px(8)
+                  color: answer.host.theme.fill("raised")
+                  Image {
+                    id: askedImage
+                    anchors.fill: parent
+                    source: "file://" + asked.modelData
+                    fillMode: Image.PreserveAspectCrop
+                    sourceSize.height: Math.round(asked.tall * 2)
+                    asynchronous: true
+                  }
+                  MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: answer.expandedImage = asked.modelData
+                  }
+                }
+              }
+            }
+          }
         }
+        // (A little more room under the capsule.)
+        Item { visible: questionCapsule.capsule; width: 1; height: answer.host.theme.px(4) }
         PhotoCarousel { id: photoCarousel; answer: answerView }
         QuickLinks { answer: answerView; width: blockList.width }
         Repeater {
@@ -1144,7 +1203,7 @@ Item {
               var picked = answer.selection.trim()
               answer.clearSelection()
               if (pillButton.modelData.act === "copy") answer.copyText(picked)
-              else { answer.ask.question = picked; answer.start(picked) }
+              else { answer.ask.question = picked; answer.ask.questionImages = []; answer.start(picked) }
             }
           }
         }

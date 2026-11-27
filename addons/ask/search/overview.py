@@ -7,11 +7,12 @@ browser is driven by automation. overview.js reads the answer off the page;
 the same search is one click away in the user's own browser, at "url".
 Every page goes out by one address (see one_address_proxy).
 
-  overview.py [--account N] [--fresh] [--light|--dark] "question"
+  overview.py [--account N] [--fresh] [--image FILE…] [--light|--dark] "question"
       prints the result as one line of JSON:
       {state, blocks, sources, links, photos, url}
       As one of the profile's accounts (its index, Google's authuser), in
-      the island's look; --fresh skips the saved answer. While Google writes, lines {"state": "partial", …}
+      the island's look; --fresh skips the saved answer; --image (up to 10)
+      asks about pictures along with the words. While Google writes, lines {"state": "partial", …}
       come first: the answer so far, its pictures "pending" where they'll
       be. While Google makes an image, a line {"state": "generating",
       "label", "blocks"}: just a "making" block, where the image will be.
@@ -951,7 +952,67 @@ def sign_in(query, email=""):
     return 0
 
 
-def read_answer(query, light, account, url, view=None):
+def picture_uri(path):
+    """A picture file as a data: URI (its type from its first bytes)."""
+    with open(path, "rb") as f:
+        data = f.read()
+    kind = ("image/png" if data[:8] == b"\x89PNG\r\n\x1a\n" else "image/gif" if data[:3] == b"GIF"
+            else "image/webp" if data[8:12] == b"WEBP" else "image/jpeg")
+    return "data:%s;base64,%s" % (kind, base64.b64encode(data).decode())
+
+
+# Pictures and words put to AI Mode as a person would: the pictures pasted
+# into its question box (scaled to 1600px at most), once their thumbnails
+# show (they're in) the words typed, and sent. Returns "sent", or why not.
+ASK_WITH_PICTURES = """
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let box = null;
+for (let t = 0; t < 50 && !box; t++) {
+  box = [...document.querySelectorAll("textarea")].find(e => e.getBoundingClientRect().width > 0);
+  if (!box) await sleep(100);
+}
+if (!box) return "no question box";
+const files = [];
+for (const [i, src] of JSON.parse(pictures).entries()) {
+  const img = new Image();
+  img.src = src;
+  try { await img.decode(); } catch (e) { continue; }
+  const scale = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+  canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise(r => canvas.toBlob(r, "image/jpeg", 0.9));
+  files.push(new File([blob], "image" + (i + 1) + ".jpg", {type: "image/jpeg"}));
+}
+const thumbs = () => [...document.querySelectorAll("img")].filter(e => /^(blob|data):/.test(e.src)
+  && e.getBoundingClientRect().width > 20 && e.getBoundingClientRect().width < 200).length;
+const before = thumbs();
+box.focus();
+const transfer = new DataTransfer();
+files.forEach(f => transfer.items.add(f));
+box.dispatchEvent(new ClipboardEvent("paste", {clipboardData: transfer, bubbles: true, cancelable: true}));
+for (let t = 0; t < 200 && thumbs() - before < files.length; t++) await sleep(100);
+// (Their upload goes on past the thumbnails; the words go once it's done.)
+await sleep(3500);
+if (text) {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(box, text);
+  box.dispatchEvent(new Event("input", {bubbles: true}));
+}
+await sleep(300);
+box.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true}));
+return "sent";
+"""
+
+
+PRESS_ENTER = """(() => {
+  const box = [...document.querySelectorAll("textarea")].find(e => e.getBoundingClientRect().width > 0);
+  if (box) box.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true}));
+  return !!box;
+})()"""
+
+
+def read_answer(query, light, account, url, view=None, images=()):
     """Reads the AI Mode answer to `query` off Google, printing it as it's
     written (see pending) and then whole, its pictures saved (see
     save_answer). In a new hidden page, or in `view` (see verify: the page
@@ -1164,7 +1225,11 @@ def read_answer(query, light, account, url, view=None):
 
     def on_load(view_, event):
         mark("page %s" % event.value_nick)
-        if event == WebKit2.LoadEvent.COMMITTED and not poll["started"]:
+        # With pictures: put to AI Mode once its page is up (Google's code
+        # done setting out its question box), a moment after.
+        if event == WebKit2.LoadEvent.FINISHED and poll.get("ask_later"):
+            GLib.timeout_add(1500, poll.pop("ask_later"))
+        if event == WebKit2.LoadEvent.COMMITTED and not poll["started"] and not poll.get("sending"):
             poll["started"] = True
             GLib.timeout_add(150, tick)
 
@@ -1183,7 +1248,49 @@ def read_answer(query, light, account, url, view=None):
 
     view.connect("load-changed", on_load)
     view.connect("load-failed", on_fail)
-    view.load_uri(search_url(query, ai=True, account=account))
+    if images:
+        # AI Mode's own page, the pictures and words put to it there; read
+        # from where it goes once they're sent.
+        poll["sending"] = True
+
+        def sent(view_, task):
+            try:
+                how = view_.call_async_javascript_function_finish(task).to_string()
+            except GLib.Error as e:
+                how = str(e)
+            mark("pictures %s" % how)
+            if how != "sent":
+                finish({"state": "error", "error": "Couldn't put the pictures to Google"})
+                return
+            poll["sending"] = False
+            # The answer comes on the same page (AI Mode only changes its
+            # address): read it from now.
+            if not poll["started"]:
+                poll["started"] = True
+                GLib.timeout_add(150, tick)
+            # Google sends the words only once the pictures are up: Enter
+            # again every 1.5s until the answer's begun (~20s at most).
+            tries = [0]
+
+            def nudge():
+                tries[0] += 1
+                if poll["shape"] is not None or poll["final"] is not None or tries[0] > 13:
+                    return False
+                view.evaluate_javascript(PRESS_ENTER, -1, None, None, None, None)
+                return True
+            GLib.timeout_add(1500, nudge)
+
+        def ask_with_pictures():
+            uris = [picture_uri(path) for path in images]
+            # (The pictures as one JSON string: WebKit takes plain values.)
+            arguments = GLib.Variant("a{sv}", {"pictures": GLib.Variant("s", json.dumps(uris)), "text": GLib.Variant("s", query)})
+            view.call_async_javascript_function(ASK_WITH_PICTURES, -1, arguments, None, None, None, sent)
+            return False
+        page = "https://www.google.com/search?" + urllib.parse.urlencode(dict({"udm": "50"}, **({"authuser": account} if account is not None else {})))
+        poll["ask_later"] = ask_with_pictures
+        view.load_uri(page)
+    else:
+        view.load_uri(search_url(query, ai=True, account=account))
     def time_up(t0):
         if poll["t0"] != t0:
             return False                         # (a round since)
@@ -1192,7 +1299,7 @@ def read_answer(query, light, account, url, view=None):
         return finish(poll["last"])
     GLib.timeout_add_seconds(TIMEOUT, time_up, poll["t0"])
     Gtk.main()
-    result = deliver(query, light, account, url, poll)
+    result = deliver(query, light, account, url, poll, keep=not images)
 
     # A quiz stays playable on Google's page: kept open while the island
     # shows it, for its "Create another quiz" (Google makes the next in the
@@ -1298,10 +1405,16 @@ def main(argv):
     # Options, in any order: as one of the profile's accounts (its index,
     # Google's authuser); past the saved answer (Google's made anew: another
     # quiz); in the island's look (pages, and Google's code colours, match).
-    account, fresh, light = None, False, False
+    account, fresh, light, images = None, False, False, []
     while args[:1] and args[0].startswith("--"):
         if args[0] == "--account" and len(args) > 1:
             account = args[1] if args[1].isdigit() else None
+            args = args[2:]
+            continue
+        # Pictures asked about along with the words (up to 10).
+        if args[0] == "--image" and len(args) > 1:
+            if len(images) < 10 and os.path.isfile(args[1]):
+                images.append(args[1])
             args = args[2:]
             continue
         fresh = fresh or args[0] == "--fresh"
@@ -1309,11 +1422,13 @@ def main(argv):
         args = args[1:]
     query = " ".join(args).strip()
     url = search_url(query)
-    if not query:
+    if not query and not images:
         emit({"state": "error", "error": "nothing to search", "url": url})
         return 1
     _lock = only_search()
-    answer = None if fresh else cached(query, light, account)
+    # (Never a saved answer with pictures: the same words about other
+    # pictures are another question.)
+    answer = None if fresh or images else cached(query, light, account)
     if answer:
         emit(answer)
         return 0
@@ -1340,7 +1455,7 @@ def main(argv):
     except Exception:  # noqa: BLE001
         pass
 
-    return read_answer(query, light, account, url)
+    return read_answer(query, light, account, url, images=images)
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv))
