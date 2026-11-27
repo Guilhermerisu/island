@@ -294,7 +294,7 @@ def drop_unsaved(result):
 # Blocks that are live or made for each asking (a quiz, an image Google
 # made): an answer holding one is never saved, so asking again brings a new
 # one.
-INTERACTIVE = ("quiz", "generated", "making")
+INTERACTIVE = ("quiz", "generated", "making", "choices")
 
 
 def brief(result):
@@ -1305,13 +1305,22 @@ def read_answer(query, light, account, url, view=None, images=()):
     # shows it, for its "Create another quiz" (Google makes the next in the
     # same conversation, so never the same one). The island says "another"
     # on stdin; stdin closing (the answer closed) ends it.
-    while has_quiz(result) and not sys.stdin.isatty() and read_command(GLib, Gtk) == "another":
+    # Choices Google asks stay answerable the same way: "choose" and the
+    # picks (JSON) on stdin, marked and sent on its page.
+    while keeps_page(result) and not sys.stdin.isatty():
+        command = read_command(GLib, Gtk) or ""
+        if command == "another":
+            view.evaluate_javascript(ANOTHER_QUIZ, -1, None, None, None, None)
+        elif command.startswith("choose "):
+            picks = GLib.Variant("a{sv}", {"picks": GLib.Variant("s", command[len("choose "):])})
+            view.call_async_javascript_function(CHOOSE, -1, picks, None, None, None, None)
+        else:
+            break
         turns = result.get("turns") or 1
-        view.evaluate_javascript(ANOTHER_QUIZ, -1, None, None, None, None)
         poll.clear()
         poll.update(fresh_poll, t0=time.time(), after_turns=turns)
         poll["started"] = True
-        poll["want_quiz"] = True
+        poll["want_quiz"] = command == "another"
         # (A conversation's later answers are never saved: they'd come
         # back for the first question.)
         GLib.timeout_add(150, tick)
@@ -1321,8 +1330,31 @@ def read_answer(query, light, account, url, view=None, images=()):
     return 0
 
 
-def has_quiz(result):
-    return any(b.get("kind") == "quiz" for b in result.get("blocks") or [])
+def keeps_page(result):
+    """Whether the answer's page stays open: a quiz (for another), choices
+    (to answer them)."""
+    return any(b.get("kind") in ("quiz", "choices") for b in result.get("blocks") or [])
+
+
+# The latest choices answered: each question's picks (by their values)
+# marked, then the button under them, once it's on, pressed.
+CHOOSE = """
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const latest = [...document.querySelectorAll('[data-subtree~="aimc"]')].pop() || document;
+const questions = [...latest.querySelectorAll("[data-question]")];
+JSON.parse(picks).forEach((values, i) => {
+  const q = questions[i];
+  if (!q) return;
+  for (const input of q.querySelectorAll("input"))
+    if (values.indexOf(input.value) >= 0 && !input.checked) input.click();
+});
+let root = questions[0];
+for (let up = 0; root && up < 6 && root.parentElement && ![...root.querySelectorAll("button")].some(b => !b.closest("[data-question]")); up++) root = root.parentElement;
+const send = root && [...root.querySelectorAll("button")].filter(b => !b.closest("[data-question]")).pop();
+for (let t = 0; send && t < 30 && send.disabled; t++) await sleep(100);
+if (send && !send.disabled) send.click();
+return send ? "sent" : "no button";
+"""
 
 
 # Google's own "Create another quiz", the last button in the latest quiz

@@ -161,39 +161,8 @@ Column {
     arrive()
   }
 
-  // A pill button, as the island's.
-  component QuizButton: Rectangle {
-    id: qb
-    property string label: ""
-    property bool strong: false
-    signal clicked()
-    implicitWidth: qbLabel.implicitWidth + 32
-    implicitHeight: 34
-    radius: 17
-    // The leading one in the theme's text colour (as the island's own
-    // leading buttons), the rest in its fill: never the accent.
-    color: strong ? quiz.theme.withAlpha(quiz.theme.text, qbMouse.containsMouse ? 0.85 : 1) : quiz.theme.fill(qbMouse.containsMouse ? "stronger" : "raised")
-    opacity: enabled ? 1 : 0.45
-    Behavior on color { MotionColorAnimation { theme: quiz.theme } }
-    scale: qbMouse.pressed ? 0.95 : 1
-    Behavior on scale { MotionAnimation { theme: quiz.theme; pace: qbMouse.pressed ? "press" : "standard" } }
-    Text {
-      id: qbLabel
-      anchors.centerIn: parent
-      text: qb.label
-      color: qb.strong ? quiz.theme.background : quiz.theme.text
-      font.family: quiz.theme.textFontFamily
-      font.pixelSize: quiz.theme.size.callout
-      font.weight: Font.Medium
-    }
-    MouseArea {
-      id: qbMouse
-      anchors.fill: parent
-      hoverEnabled: true
-      cursorShape: Qt.PointingHandCursor
-      onClicked: qb.clicked()
-    }
-  }
+  // The answer's pill button (see PillButton), in the quiz's theme.
+  component QuizButton: PillButton { theme: quiz.theme }
 
   // Being made: Google's pill, where the quiz will be.
   GeneratingPill {

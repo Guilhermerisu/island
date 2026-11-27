@@ -478,6 +478,27 @@
              loading: !questions.length, questions };
   };
 
+  // --- Choices: Google asking which (a colour, a style) before it goes on --
+  // Its questions ([data-question]: a header, options with their radios or
+  // checkboxes), and the button that sends them, under them.
+  const choiceRoots = new Set([...answerRoot.querySelectorAll("[data-question]")].map(q => {
+    let root = q;
+    for (let up = 0; up < 6 && root.parentElement && ![...root.querySelectorAll("button")].some(b => !b.closest("[data-question]")); up++) root = root.parentElement;
+    return root;
+  }));
+  const readChoices = root => {
+    const questions = [...root.querySelectorAll("[data-question]")].map(q => ({
+      text: ((q.querySelector("[data-question-header]") || {}).innerText || "").trim(),
+      several: !!q.querySelector("input[type=checkbox]"),
+      options: [...q.querySelectorAll("[data-question-option]")].map(o => {
+        const input = o.querySelector("input");
+        return (input && input.value) || o.innerText.trim();
+      }).filter(Boolean)
+    })).filter(q => q.options.length);
+    const send = [...root.querySelectorAll("button")].filter(b => !b.closest("[data-question]")).pop();
+    return { kind: "choices", text: "", questions, send: send ? send.innerText.trim() : "" };
+  };
+
   const pushQuiz = root => { const quiz = readQuiz(root); if (quiz.loading || quiz.questions.length) push(quiz) };
   // Before a quiz is there at all, Google marks the box it's making it in
   // busy (its "Loading quiz…" line in it, no words of the answer): a quiz
@@ -497,6 +518,7 @@
     if (n.nodeType === 3) { add(n.textContent); return }
     if (n.nodeType !== 1 || quickBoxes.has(n)) return;
     if (quizRoots.has(n)) { pushQuiz(n); return }
+    if (choiceRoots.has(n)) { const choices = readChoices(n); if (choices.questions.length) push(choices); return }
     // The page's own status lines (loading, progress, live notes): not the
     // answer ("Loading quiz…" can show a moment before or after its box is
     // marked busy).

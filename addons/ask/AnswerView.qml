@@ -207,9 +207,13 @@ Item {
     host.view = "menu"
   }
 
-  // The answer's quiz, if it has one (see QuizBlock): the answer grows to
-  // show it whole.
+  // The answer's quiz, if it has one (see QuizBlock).
   property Item quizItem: null
+  // Something to play or answer in it (a quiz, Google's choices): the
+  // answer shows whole (the island stretching to it), without Open in
+  // Google.
+  readonly property bool playable: (!!quizItem && quizItem.visible)
+    || blocks.some(function(b) { return b.kind === "choices" })
   // Brings `item` whole into view (its bottom, without losing its top).
   function reveal(item) {
     // (Every block carries a quiz, hidden unless it is one: only a shown
@@ -239,6 +243,15 @@ Item {
     clear()
     busy = true
     runner.write("another\n")
+  }
+  // Google's choices answered (each question's picks): marked and sent on
+  // its page, kept open for it; its next answer comes in, the answer
+  // cleared for it.
+  function choose(picks) {
+    if (!runner.running) return
+    clear()
+    busy = true
+    runner.write("choose " + JSON.stringify(picks) + "\n")
   }
   // A clean slate for an answer.
   function clear() {
@@ -770,8 +783,7 @@ Item {
       // to GeneratedImage's height); one with a quiz shows whole too, the
       // island stretching as it grows (it's played on screen, unscrolled),
       // up to the screen's height; others scroll past 460.
-      Layout.preferredHeight: Math.min(shownHeight, answer.madeImage ? 760
-        : answer.quizItem && answer.quizItem.visible ? Screen.height - 220 : 460)
+      Layout.preferredHeight: Math.min(shownHeight, answer.madeImage || answer.playable ? Screen.height - 220 : 460)
       contentHeight: shownHeight
       // A mouse drag selects the answer's text rather than moving it (the
       // wheel, a touchpad and touch still scroll).
@@ -960,7 +972,7 @@ Item {
             // Text, headings, list items (numbered, nested), quotes and code:
             // one line of text, rich (bold, italics) when it has any.
             Item {
-              visible: block.kind !== "table" && block.kind !== "image" && block.kind !== "code" && block.kind !== "products" && block.kind !== "places" && block.kind !== "map" && block.kind !== "generated" && block.kind !== "making" && block.kind !== "quiz"
+              visible: block.kind !== "table" && block.kind !== "image" && block.kind !== "code" && block.kind !== "products" && block.kind !== "places" && block.kind !== "map" && block.kind !== "generated" && block.kind !== "making" && block.kind !== "quiz" && block.kind !== "choices"
               width: parent.width
               height: visible ? blockText.implicitHeight : 0
               // A quote's bar.
@@ -1022,6 +1034,7 @@ Item {
             ProductShelf { answer: answerView; block: parent; width: parent.width }
             GeneratedImage { answer: answerView; block: parent }
             QuizBlock { answer: answerView; block: parent; width: parent.width }
+            ChoiceBlock { answer: answerView; block: parent; width: parent.width }
             // An image being made: a pill with Google's line (if it gave one)
             // where the image will be (see google/GeneratingPill).
             GeneratingPill {
@@ -1119,7 +1132,7 @@ Item {
       // a short note; a sign-in or Google's check keep their button here.
       // As soon as the whole answer's in (its writing out may still be going).
       visible: answer.google && !answer.busy && answer.searchUrl !== "" && !answer.madeImage
-        && !(answer.quizItem && answer.quizItem.visible)
+        && !answer.playable
         && (!answer.brief || answer.needsSignin || answer.blocked)
       Layout.fillWidth: true
       Item { Layout.fillWidth: true }
