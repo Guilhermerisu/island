@@ -558,7 +558,7 @@
     while (end > made + 1 && !(blocks[end - 1].cites || []).length && /^(text|item)$/.test(blocks[end - 1].kind)) end--;
     blocks.length = end;
   }
-  const OFFER = /\b(posso|poderia|quer que eu|me (diga|informe|conte|fale)|se (você|voce) (me )?(disser|informar|contar|quiser)|gostaria que eu|i can|i could|let me know|tell me|would you like|if you (tell|let) me|puedo|podr[ií]a|d[ií]me|si me (dices|indicas)|quieres que)\b/i;
+  const OFFER = /\b(posso|poderia|quer que eu|me (diga|informe|conte|fale|avise)|se quiser|se (você|voce) (me )?(disser|informar|contar|quiser)|gostaria que eu|i can|i could|let me know|tell me|would you like|if you'?d like|if you (tell|let) me|puedo|podr[ií]a|d[ií]me|si me (dices|indicas)|quieres que|si quieres|av[ií]same)\b/i;
   while (isText(blocks[blocks.length - 1]) && !(blocks[blocks.length - 1].cites || []).length && OFFER.test(blocks[blocks.length - 1].text)) blocks.pop();
   // Unless that's all Google said: no answer before it (a line or two, no
   // sources, nothing but text), it's asking what it needs to answer ("tell

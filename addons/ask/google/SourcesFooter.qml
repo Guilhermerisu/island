@@ -12,6 +12,8 @@ Item {
   // The list was opened: the answer scrolls to it.
   signal opened()
   id: sourcesFooter
+  // Only under an answer, not a notice (see AnswerView's notice).
+  visible: !answer.notice
   // Sources: the answer's source cards, else the sites it cites.
   readonly property var sites: {
     var seen = {}, out = []

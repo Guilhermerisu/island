@@ -13,9 +13,9 @@ import "google/languages.js" as Languages
 // page (its parts in google/), with the search box on top and the Google
 // account it goes as. The AIs: sent through the command-line tool you're
 // signed in to (Claude Code's `claude -p`, `codex exec`, or Gemini /
-// Antigravity's `agy -p`), answered Siri-style: a compact pill with glowing
-// dots while it thinks, then the answer in large type as it arrives. Esc
-// closes (and stops a pending answer).
+// Antigravity's `agy -p`), answered Siri-style, in large type as it
+// arrives. While either is on its way, three dots at the island's resting
+// height. Esc closes (and stops a pending answer).
 Item {
   id: answer
   required property var host
@@ -60,6 +60,22 @@ Item {
   property string expandedImage: ""
   // The answer is an image Google made (or is making).
   readonly property bool madeImage: blocks.some(function(b) { return b.kind === "generated" || b.kind === "making" })
+  // A notice rather than an answer (a limit's note, a sign-in, Google's
+  // check, an error, no answer): shown clean, without the answer's close.
+  readonly property bool notice: needsSignin || blocked || error !== "" || generating || brief
+  // A short note with nothing to back it (a daily limit reached, "can't
+  // make images"): a few short paragraphs, no sources, no citations, nothing
+  // but text. A real answer always has more.
+  readonly property bool brief: {
+    if (!google || !blocks.length || blocks.length > 3 || sources.length || links.length || images.length) return false
+    var chars = 0
+    for (var i = 0; i < blocks.length; i++) {
+      var b = blocks[i]
+      if (b.kind !== "text" || (b.cites || []).length) return false
+      chars += String(b.text || "").length
+    }
+    return chars < 300
+  }
   // The sources list under the answer, open or not; closed for each search.
   property bool sourcesOpen: false
 
@@ -417,13 +433,12 @@ Item {
   }
 
   readonly property bool thinking: busy && !text && !error && !generating
-  // A compact pill while it thinks, then wide enough for the answer. Google's
-  // search keeps the island's resting height while it loads, only wider.
-  readonly property bool searching: google && thinking
-  readonly property int surfaceWidth: searching ? 220 : thinking ? 280 : google ? 720 : 580
-  readonly property int surfacePadding: searching ? 0 : thinking ? 14 : 28
+  // While it thinks, the island at its resting height, only wider; then wide
+  // enough for the answer.
+  readonly property int surfaceWidth: thinking ? 220 : google ? 720 : 580
+  readonly property int surfacePadding: thinking ? 0 : 28
   // Google's full answer takes the island's usual corners (0: the default);
-  // the compact pill and the AIs' answers keep Siri's rounder ones.
+  // the dots while it thinks and the AIs' answers keep rounder ones.
   readonly property int surfaceRadius: google && !thinking ? 0 : 44
   HoverHandler { id: hover }
 
@@ -502,19 +517,10 @@ Item {
       AccountButton { id: accountButton; answer: answerView }
     }
 
-    // Room for the dots (drawn over the layout, below) while it thinks.
+    // Thinking: three dots in the theme's text colour (white on a dark
+    // theme), pulsing in turn, at the island's resting height.
     Item {
-      visible: answer.thinking && !answer.searching
-      Layout.preferredWidth: dots.implicitWidth
-      Layout.preferredHeight: dots.implicitHeight
-      Layout.leftMargin: 2
-    }
-
-    // Searching Google: three dots in the theme's text colour (white on a
-    // dark theme), pulsing in turn,
-    // at the island's resting height.
-    Item {
-      visible: answer.searching
+      visible: answer.thinking
       Layout.fillWidth: true
       Layout.preferredHeight: answer.host.clockHeight
       Row {
@@ -530,7 +536,7 @@ Item {
             color: answer.host.theme.text
             opacity: 0.3
             SequentialAnimation on opacity {
-              running: answer.searching && answer.active
+              running: answer.thinking && answer.active
               loops: Animation.Infinite
               PauseAnimation { duration: index * 160 }
               NumberAnimation { to: 1; duration: 320; easing.type: Easing.OutQuad }
@@ -803,8 +809,10 @@ Item {
     // Google: the answer's pictures, then Copy and the search in the
     // browser (its sources are the chips under each block).
     RowLayout {
-      // Not under an image Google made (it has its own download).
+      // Not under an image Google made (it has its own download), nor under a
+      // short note; a sign-in or Google's check keep their button here.
       visible: answer.google && !answer.busy && answer.searchUrl !== "" && !answer.madeImage
+        && (!answer.brief || answer.needsSignin || answer.blocked)
       Layout.fillWidth: true
       Rectangle {
         visible: answer.text !== "" && !answer.needsSignin && !answer.blocked
@@ -859,20 +867,6 @@ Item {
         }
       }
     }
-  }
-
-  // Thinking: Siri's glowing dots in a compact pill. Over the layout rather
-  // than in it, so they fade out on top of the first words instead of pushing
-  // them down; they keep spinning until they're gone.
-  SiriDots {
-    id: dots
-    x: 2
-    width: implicitWidth
-    height: implicitHeight
-    opacity: answer.thinking && !answer.searching ? 1 : 0
-    visible: opacity > 0.01
-    Behavior on opacity { id: opacityMotion2; MotionAnimation { theme: answer.host.theme; pace: towards(opacityMotion2.targetValue, answer.thinking ? "fade" : "exit"); curve: "fade" } }
-    running: visible && answer.active
   }
 
   // Copy: out of the way until you hover, floating over the bottom corner so
