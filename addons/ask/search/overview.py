@@ -16,9 +16,24 @@ the same search is one click away in the user's own browser, at "url".
       images does: Google's words in "message"), "missing" (WebKitGTK isn't
       installed), "error"
   overview.py --signin "question"
-      Google's sign-in, in a window, for the island's profile (searches stay
+      Google's account chooser, in a window, for the island's profile (searches stay
       signed out until someone signs in here); prints {"state": "signed-in"}
       once back on the search
+  overview.py --accounts
+      the Google accounts signed in to the island's profile, as
+      {"accounts": [{index, name, email, photo}]} (also kept in
+      accounts.json there, for the island to show)
+  overview.py --add-account [email]
+      Google's account chooser, in a window, for one more account (a click
+      brings back one taken off the island); with an email, that one is
+      the one to bring back
+  overview.py --remove email
+      takes one account off the island (Google signs out only all at once;
+      signing in to it again brings it back)
+  overview.py --signout
+      signs every account out of the island's profile
+  overview.py --account N "question"
+      searches as the profile's Nth signed-in account (Google's authuser)
   overview.py --verify "question"
       shows Google's check in a window for the user to answer, and prints
       {"state": "verified"} once it lets the search through
@@ -71,16 +86,23 @@ def emit(result):
     print(json.dumps(result, ensure_ascii=False), flush=True)
 
 
-def search_url(query, ai=False):
+def search_url(query, ai=False, account=None):
     params = {"q": query, "udm": "50"} if ai else {"q": query}
+    if account:
+        params["authuser"] = str(account)
     return "https://www.google.com/search?" + urllib.parse.urlencode(params)
+
+
+def profile_dir():
+    return os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "island", "search-webkit")
 
 
 # --- The cache ---------------------------------------------------------------
 
-def cache_key(query, light=False):
-    """One answer per question and look (light or dark: code colours differ)."""
-    normal = " ".join(query.lower().split()).rstrip("?!. ") + (" light" if light else "")
+def cache_key(query, light=False, account=None):
+    """One answer per question, look (light or dark: code colours differ)
+    and account."""
+    normal = " ".join(query.lower().split()).rstrip("?!. ") + (" light" if light else "") + (" @%s" % account if account else "")
     return hashlib.sha1(normal.encode()).hexdigest()[:16]
 
 
@@ -123,8 +145,8 @@ def prune_cache(room):
         total -= size
 
 
-def cached(query, light):
-    path = os.path.join(CACHE, cache_key(query, light), "answer.json")
+def cached(query, light, account=None):
+    path = os.path.join(CACHE, cache_key(query, light, account), "answer.json")
     try:
         if time.time() - os.path.getmtime(path) <= CACHE_TTL:
             with open(path, encoding="utf-8") as f:
@@ -166,9 +188,9 @@ def site_domain(source):
     return ""
 
 
-def save_answer(query, result, light):
+def save_answer(query, result, light, account=None):
     """Save the answer's pictures (into result, as file paths) and the answer."""
-    entry = os.path.join(CACHE, cache_key(query, light))
+    entry = os.path.join(CACHE, cache_key(query, light, account))
     shutil.rmtree(entry, ignore_errors=True)
     prune_cache(room=ENTRY_MAX)
     os.makedirs(entry, mode=0o700, exist_ok=True)
@@ -278,7 +300,7 @@ def webkit_context(WebKit2):
     like any browser coming back to a site (a brand-new visitor every time
     stands out), and keeps the pass Google gives once its check is answered.
     No page cache: nothing grows on disk."""
-    profile = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "island", "search-webkit")
+    profile = profile_dir()
     os.makedirs(profile, mode=0o700, exist_ok=True)
     data = WebKit2.WebsiteDataManager(base_data_directory=profile, base_cache_directory=os.path.join(profile, "cache"))
     data.get_cookie_manager().set_persistent_storage(os.path.join(profile, "cookies.sqlite"), WebKit2.CookiePersistentStorage.SQLITE)
@@ -351,7 +373,153 @@ def verify(query):
     return 0
 
 
-def sign_in(query):
+def offscreen_page(url, script, wait=8):
+    """Loads a page in the island's profile, offscreen, and returns
+    `script`'s string result once it's loaded (or None)."""
+    os.environ.setdefault("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
+    os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("WebKit2", "4.1")
+    from gi.repository import GLib, Gtk, WebKit2
+    view = WebKit2.WebView.new_with_context(webkit_context(WebKit2))
+    window = Gtk.OffscreenWindow()
+    window.add(view)
+    window.show_all()
+    out = {"value": None}
+
+    def done(view_, task):
+        try:
+            out["value"] = view_.evaluate_javascript_finish(task).to_string()
+        except GLib.Error:
+            pass
+        Gtk.main_quit()
+
+    def on_load(view_, event):
+        if event == WebKit2.LoadEvent.FINISHED:
+            view_.evaluate_javascript(script, -1, None, None, None, done)
+
+    view.connect("load-changed", on_load)
+    view.load_uri(url)
+    GLib.timeout_add_seconds(wait, lambda: Gtk.main_quit() or False)
+    Gtk.main()
+    return out["value"]
+
+
+def profile_cookies(host):
+    """The island profile's cookies for `host`, as a Cookie header (WebKit
+    keeps them in a SQLite file, Firefox's layout)."""
+    import sqlite3
+    path = os.path.join(profile_dir(), "cookies.sqlite")
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
+        rows = con.execute("select name, value, host, expiry from moz_cookies").fetchall()
+        con.close()
+    except sqlite3.Error:
+        return ""
+    now = time.time()
+    return "; ".join("%s=%s" % (name, value) for name, value, domain, expiry in rows
+                     if (domain.lstrip(".") == host or host.endswith("." + domain.lstrip(".")))
+                     and (not expiry or expiry > now))
+
+
+def removed_path():
+    return os.path.join(profile_dir(), "removed.json")
+
+
+def removed_accounts():
+    """Emails removed from the island (see remove_account)."""
+    try:
+        with open(removed_path()) as f:
+            return set(json.load(f))
+    except (OSError, ValueError):
+        return set()
+
+
+def keep_removed(emails):
+    with open(removed_path(), "w") as f:
+        json.dump(sorted(emails), f)
+
+
+def google_accounts():
+    """The accounts signed in to the island's profile, from Google's account
+    list (ListAccounts, as browsers ask it, with the profile's cookies):
+    their index (authuser), name, email and photo's address."""
+    accounts = []
+    try:
+        req = urllib.request.Request("https://accounts.google.com/ListAccounts?gpsia=1&source=ChromiumBrowser&json=standard",
+                                     data=b"", method="POST",
+                                     headers={"Cookie": profile_cookies("accounts.google.com"), "User-Agent": BROWSER_AGENT})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            listed = json.loads(r.read().decode("utf-8", "replace"))[1]
+        for index, a in enumerate(listed):
+            # [kind, _, name, email, photo, 5: photo is the default one, …,
+            # 9: session valid, 10: id, …, 14: signed out]. One Google
+            # remembers whose session ended is kept too, as signed out, to
+            # sign in again. Without a photo of its own, none (the island
+            # shows its initial, as Google does, not the old default figure).
+            if len(a) > 4:
+                valid = a[9] == 1 if len(a) > 9 else True
+                out = len(a) > 14 and a[14] == 1
+                default = len(a) > 5 and a[5] == 1
+                accounts.append({"index": index, "name": a[2] or "", "email": a[3] or "",
+                                 "photo": "" if default else a[4] or "", "signedIn": valid and not out})
+    except (OSError, ValueError, IndexError, TypeError):
+        accounts = []
+    return accounts
+
+
+def save_accounts(accounts):
+    """The island's accounts (Google's, but those removed from the island),
+    with their photos saved beside the profile, kept in accounts.json."""
+    removed = removed_accounts()
+    accounts = [a for a in accounts if a["email"] not in removed]
+    folder = os.path.join(profile_dir(), "photos")
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    for a in accounts:
+        # The photo at 128px (its address names the size: …/s48-c/photo.jpg).
+        data = fetch(re.sub(r"/s\d+(-c)?/", "/s128-c/", a["photo"]), 512 << 10) if a["photo"] else None
+        a["photo"] = ""
+        if data:
+            a["photo"] = os.path.join(folder, "%d" % a["index"])
+            with open(a["photo"], "wb") as f:
+                f.write(data)
+    with open(os.path.join(profile_dir(), "accounts.json"), "w") as f:
+        json.dump({"accounts": accounts}, f)
+    return accounts
+
+
+def list_accounts():
+    return save_accounts(google_accounts())
+
+
+def remove_account(email):
+    """Takes one account off the island: Google signs out only all accounts
+    at once, so this one stays signed in to the island's profile, unused;
+    signing in to it again (Add account) brings it back. At once, without
+    asking Google."""
+    keep_removed(removed_accounts() | {email})
+    try:
+        with open(os.path.join(profile_dir(), "accounts.json")) as f:
+            accounts = json.load(f).get("accounts", [])
+    except (OSError, ValueError):
+        accounts = []
+    accounts = [a for a in accounts if a.get("email") != email]
+    with open(os.path.join(profile_dir(), "accounts.json"), "w") as f:
+        json.dump({"accounts": accounts}, f)
+    return accounts
+
+
+def sign_out():
+    """Signs every account out of the island's profile (all at once, the only
+    way Google has)."""
+    offscreen_page("https://accounts.google.com/Logout?continue=https://www.google.com/", "''")
+    keep_removed(set())
+    return list_accounts()
+
+
+def sign_in(query, email=""):
     """Google's sign-in page in a window of the island's own web view, for
     the user to sign in to their account (once: the profile keeps it). It
     closes once Google is back on the search."""
@@ -365,22 +533,55 @@ def sign_in(query):
     window.set_default_size(480, 720)
     window.add(view)
     window.connect("destroy", Gtk.main_quit)
-    seen = {"signing": False, "done": False}
+    seen = {"signing": False, "done": False, "authuser": None}
 
     def on_load(view_, event):
-        host = urllib.parse.urlparse(view_.get_uri() or "").hostname or ""
+        where = urllib.parse.urlparse(view_.get_uri() or "")
+        host = where.hostname or ""
+        if event == WebKit2.LoadEvent.FINISHED:
+            mark("sign-in page %s%s" % (host, where.path))
+        # The account picked, as Google names it on the way back (authuser).
+        picked = urllib.parse.parse_qs(where.query).get("authuser")
+        if seen["signing"] and picked and picked[0].isdigit():
+            seen["authuser"] = int(picked[0])
         if host.startswith("accounts.google."):
             seen["signing"] = True
-        elif event == WebKit2.LoadEvent.FINISHED and seen["signing"] and host.startswith("www.google.") and not seen["done"]:
+        # Done once Google is back on the search it was sent to (it can pass
+        # through www.google.com on the way, setting its cookies).
+        elif event == WebKit2.LoadEvent.FINISHED and seen["signing"] and host.startswith("www.google.") and where.path == "/search" and not seen["done"]:
             seen["done"] = True
             window.destroy()
 
     view.connect("load-changed", on_load)
-    view.load_uri("https://accounts.google.com/ServiceLogin?" + urllib.parse.urlencode({"continue": search_url(query or "google", ai=True)}))
+    # Every sign-in starts at Google's account chooser: the accounts already
+    # in the profile (those taken off the island too) a click away, "Use
+    # another account" for a new one (with none, Google goes straight to
+    # its sign-in).
+    params = {"continue": search_url(query or "google", ai=True)}
+    before = {a["email"] for a in google_accounts()}
+    view.load_uri("https://accounts.google.com/AccountChooser?" + urllib.parse.urlencode(params))
     window.show_all()
     to_empty_workspace(GLib)
     Gtk.main()
-    emit({"state": "signed-in" if seen["done"] else "closed"})
+    listed = google_accounts()
+    if seen["done"]:
+        # Signed in to one removed from the island: it's back. Which one, as
+        # Google named it on the way back; or a new one; or else (Google
+        # adds none for an account already in the profile) those removed.
+        new = {a["email"] for a in listed} - before
+        named = [a["email"] for a in listed if a["index"] == seen["authuser"]]
+        removed = removed_accounts()
+        if email:
+            removed.discard(email)
+        elif named:
+            removed -= set(named)
+        elif new:
+            removed -= new
+        else:
+            removed = set()
+        keep_removed(removed)
+    accounts = save_accounts(listed)
+    emit({"state": "signed-in" if seen["done"] else "closed", "accounts": accounts})
     return 0
 
 
@@ -390,6 +591,22 @@ def main(argv):
         return verify(" ".join(args[1:]).strip())
     if args[:1] == ["--signin"]:
         return sign_in(" ".join(args[1:]).strip())
+    if args[:1] == ["--add-account"]:
+        return sign_in("", email=args[1] if len(args) > 1 else "")
+    if args[:1] == ["--accounts"]:
+        emit({"accounts": list_accounts()})
+        return 0
+    if args[:1] == ["--remove"] and len(args) > 1:
+        emit({"accounts": remove_account(args[1])})
+        return 0
+    if args[:1] == ["--signout"]:
+        emit({"accounts": sign_out()})
+        return 0
+    # As one of the profile's accounts (its index, Google's authuser).
+    account = None
+    if args[:1] == ["--account"] and len(args) > 1:
+        account = args[1] if args[1].isdigit() else None
+        args = args[2:]
     # The island's look, so pages (and Google's code colours) match it.
     light = args[:1] == ["--light"]
     if args[:1] in (["--light"], ["--dark"]):
@@ -400,7 +617,7 @@ def main(argv):
         emit({"state": "error", "error": "nothing to search", "url": url})
         return 1
     _lock = only_search()
-    answer = cached(query, light)
+    answer = cached(query, light, account)
     if answer:
         emit(answer)
         return 0
@@ -501,7 +718,7 @@ def main(argv):
 
     view.connect("load-changed", on_load)
     view.connect("load-failed", on_fail)
-    view.load_uri(search_url(query, ai=True))
+    view.load_uri(search_url(query, ai=True, account=account))
     def time_up():
         if poll["making"] and time.time() - T0 < TIMEOUT_MAKING:
             return True                          # making an image: keep waiting
@@ -516,7 +733,7 @@ def main(argv):
     if result.get("state") == "ok":
         # The cache is a nicety: if saving fails, the answer still shows.
         try:
-            save_answer(query, result, light)
+            save_answer(query, result, light, account)
         except Exception as e:  # noqa: BLE001
             print("[cache] %s" % e, file=sys.stderr, flush=True)
     mark("answer sent")

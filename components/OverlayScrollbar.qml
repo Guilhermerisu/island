@@ -16,6 +16,9 @@ Item {
   property real restThickness: 6
   property real engagedThickness: 9
   property real restAlpha: 0.4
+  // No response to the pointer (no widening, no track): a quiet marker,
+  // for a small list in a menu.
+  property bool quiet: false
 
   readonly property bool needed: flickable.contentHeight > flickable.height + 1
   readonly property bool engaged: edgeHover.hovered || drag.pressed
@@ -57,7 +60,7 @@ Item {
     anchors.bottom: parent.bottom
     anchors.right: parent.right
     width: 14
-    HoverHandler { id: edgeHover; enabled: bar.needed; onHoveredChanged: if (!hovered) bar.wake() }
+    HoverHandler { id: edgeHover; enabled: bar.needed && !bar.quiet; onHoveredChanged: if (!hovered) bar.wake() }
 
     // While engaged, a faint track behind the thumb, as macOS does.
     Rectangle {
@@ -85,7 +88,7 @@ Item {
     MouseArea {
       id: drag
       anchors.fill: parent
-      enabled: bar.needed && bar.opacity > 0.5
+      enabled: bar.needed && bar.opacity > 0.5 && !bar.quiet
       preventStealing: true
       property real startY: 0
       property real startContentY: 0

@@ -1,4 +1,6 @@
 import QtQuick
+import Quickshell
+import Quickshell.Io
 import ".."
 
 // Ask: text typed in the launcher is searched on Google, and the search's AI
@@ -16,7 +18,7 @@ Addon {
   }
 
   readonly property var providers: ({
-    google: { name: "Google", cli: "google", glyph: "", tile: "#ffffff", ink: "#4285f4" },
+    google: { name: "Google", cli: "google", glyph: "", tile: "#ffffff", ink: "#4285f4" },
     claude: { name: "Claude", cli: "claude", glyph: "", tile: "#d97757", ink: "#ffffff" },
     codex: { name: "Codex", cli: "codex", glyph: "", tile: "#f2f2f2", ink: "#000000" },
     gemini: { name: "Gemini", cli: "agy", glyph: "✦", tile: "#1a73e8", ink: "#ffffff" }
@@ -29,6 +31,107 @@ Addon {
   readonly property string geminiModel: addon.option("geminiModel") || "gemini-3.8-flash-low"
   readonly property string claudeModel: addon.option("claudeModel") || "haiku"
   readonly property string codexModel: addon.option("codexModel") || "gpt-5.6-terra"
+
+  // Google accounts signed in to the island's search profile (see
+  // search/overview.py --accounts): [{ index, name, email, photo }], read
+  // from the accounts.json the script keeps. The one searches go as is
+  // picked in the answer's account menu (its index, Google's authuser).
+  readonly property string profileDir: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/island/search-webkit"
+  property var accounts: []
+  // Accounts with a session (Google also lists ones it remembers whose
+  // session ended: shown to sign in again).
+  readonly property var signedInAccounts: accounts.filter(function(a) { return a.signedIn !== false })
+  readonly property bool signedIn: signedInAccounts.length > 0
+  readonly property var account: {
+    var picked = Number(addon.option("googleAccount") || 0)
+    return signedInAccounts.filter(function(a) { return a.index === picked })[0] || signedInAccounts[0] || null
+  }
+  FileView {
+    path: askAddon.profileDir + "/accounts.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      try { askAddon.accounts = JSON.parse(text()).accounts || [] } catch (e) { askAddon.accounts = [] }
+    }
+    onLoadFailed: askAddon.accounts = []
+  }
+  // Signing in (the first account, or one more), out (all), or refreshing the
+  // list: one at a time; each rewrites accounts.json.
+  Process {
+    id: accountJob
+    stdout: StdioCollector { id: accountOutput; waitForEnd: true }
+    // Its callback gets what the script printed.
+    onExited: if (askAddon.afterAccountJob) { var then = askAddon.afterAccountJob; askAddon.afterAccountJob = null; then(String(accountOutput.text || "")) }
+  }
+  property var afterAccountJob: null
+  readonly property bool accountBusy: accountJob.running
+  function runAccountJob(args, then) {
+    if (accountJob.running) return
+    afterAccountJob = then || null
+    accountJob.command = ["python3", overviewScript].concat(args)
+    accountJob.running = true
+  }
+  // Google's window opens on its own workspace, so the island steps out of
+  // the way; once signed in, the answer comes back, searched again.
+  function signIn() {
+    host.view = "rest"
+    runAccountJob(signedIn ? ["--add-account"] : ["--signin", question || "google"], function(out) {
+      // Signed in (not just a window closed): the answer, searched again.
+      if (/"signed-in"/.test(out)) askAddon.reopen()
+    })
+  }
+  // A remembered account whose session ended: its sign-in, its email in.
+  function signInAs(email) {
+    host.view = "rest"
+    runAccountJob(["--add-account", email], function(out) { if (/"signed-in"/.test(out)) askAddon.reopen() })
+  }
+  // The answer to the last question, open again (searched anew).
+  function reopen() { if (question) host.view = "answer" }
+  // Google signs out only all accounts at once.
+  function signOut() { host.addons.setOption("ask", "googleAccount", 0); runAccountJob(["--signout"]) }
+  function switchAccount(index) { host.addons.setOption("ask", "googleAccount", index) }
+  // One account off the island, at once (several in a row are taken in
+  // turn); signing in to it again brings it back. See overview.py --remove.
+  function removeAccount(email) {
+    accounts = accounts.filter(function(a) { return a.email !== email })
+    removals = removals.concat([email])
+    if (!removeJob.running) removeNext()
+  }
+  property var removals: []
+  function removeNext() {
+    if (!removals.length) return
+    removeJob.command = ["python3", overviewScript, "--remove", removals[0]]
+    removals = removals.slice(1)
+    removeJob.running = true
+  }
+  Process { id: removeJob; onExited: askAddon.removeNext() }
+
+  // The settings: "Google account", a menu of the accounts (as the answer's).
+  function optionChoices(key) {
+    if (key !== "account") return null
+    if (!signedIn) return [{ label: accountBusy ? "Signing in…" : "Sign in", value: "signin" }]
+    return accounts.map(function(a) {
+      return { label: a.email + (a.signedIn === false ? " (signed out)" : ""), value: a.index,
+               trail: "󰍃", trailTip: "Remove from the island" }
+    }).concat([{ label: "Add account", value: "add" }, { label: "Sign out of all accounts", value: "out" }])
+  }
+  function optionValue(key) { return key === "account" ? (account ? account.index : "signin") : undefined }
+  function optionPicked(key, value) {
+    if (key !== "account") return false
+    if (value === "signin" || value === "add") signIn()
+    else if (value === "out") signOut()
+    else {
+      var a = accounts.filter(function(x) { return x.index === value })[0]
+      if (a && a.signedIn === false) signInAs(a.email)
+      else switchAccount(value)
+    }
+    return true
+  }
+  function optionTrailed(key, value) {
+    var a = accounts.filter(function(x) { return x.index === value })[0]
+    if (key === "account" && a) removeAccount(a.email)
+  }
 
   property string question: ""
   function ask(text) {

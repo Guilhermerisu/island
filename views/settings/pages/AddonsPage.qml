@@ -233,10 +233,13 @@ ColumnLayout {
                       SettingsPopUp {
                         view: page.view
                         minWidth: page.optionWidth
-                        options: optionRow.modelData.choices || []
+                        // The addon's own choices, when it keeps them (see
+                        // Addons.optionChoices).
+                        options: page.addons.optionChoices(addon.modelData.id, optionRow.modelData.key) || optionRow.modelData.choices || []
                         multiSelect: optionRow.modelData.multiSelect === true
-                        value: optionRow.value
-                        onPicked: function(v) { optionRow.pick(v) }
+                        value: page.addons.optionValue(addon.modelData.id, optionRow.modelData.key)
+                        onPicked: function(v) { page.addons.pickOption(addon.modelData.id, optionRow.modelData.key, v) }
+                        onTrailed: function(v) { page.addons.trailOption(addon.modelData.id, optionRow.modelData.key, v) }
                       }
                     }
                     Component {

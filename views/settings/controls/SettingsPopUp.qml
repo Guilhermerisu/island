@@ -10,8 +10,10 @@ import QtQuick.Layouts
 Rectangle {
   id: pop
   required property var view
-  // [{ label, value, short }]: the menu lists each label; the button shows
-  // the current choice's short label when it has one.
+  // [{ label, value, short, trail, trailTip }]: the menu lists each label;
+  // the button shows the current choice's short label when it has one. A
+  // `trail` glyph is a second action on the choice, at the row's end, in
+  // red (removing it): it sends trailed(value).
   property var options: []
   property var value
   property bool multiSelect: false
@@ -32,6 +34,7 @@ Rectangle {
   // their controls up).
   property real minWidth: 0
   signal picked(var value)
+  signal trailed(var value)
   readonly property string currentLabel: {
     if (multiSelect) return options.filter(function(o) { return pop.isSelected(o.value) })
       .map(function(o) { return o.short || o.label }).join(" + ")

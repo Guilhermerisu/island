@@ -8,13 +8,14 @@ import "../../components"
 import "google"
 import "google/languages.js" as Languages
 
-// Siri-style answers: a question typed in the launcher is sent to the chosen
-// AI through its command-line tool, signed in with your own account (Claude
-// Code's `claude -p`, `codex exec`, or Gemini / Antigravity's `agy -p`). Like Siri in the
-// Dynamic Island, a compact pill with glowing dots while it thinks, then the
-// answer in large type as it arrives (Claude and Gemini stream word by word; Codex
-// answers at once). Copy appears on hover. Esc closes (and stops a pending
-// answer).
+// Answers to what's typed in the launcher. Google (the default): its AI Mode
+// answer read off the search (see search/overview.py), laid out as on its
+// page (its parts in google/), with the search box on top and the Google
+// account it goes as. The AIs: sent through the command-line tool you're
+// signed in to (Claude Code's `claude -p`, `codex exec`, or Gemini /
+// Antigravity's `agy -p`), answered Siri-style: a compact pill with glowing
+// dots while it thinks, then the answer in large type as it arrives. Esc
+// closes (and stops a pending answer).
 Item {
   id: answer
   required property var host
@@ -31,8 +32,8 @@ Item {
   property string error: ""
   property bool busy: false
 
-  // Google: the AI Overview read off the search (see search/overview.py),
-  // with its sources, and the search itself to open in the browser.
+  // Google's answer: its blocks, sources, pictures and quick web results, and
+  // the search itself, to open in the browser.
   readonly property bool google: provider && provider.cli === "google"
   // Google's answer keeps this gutter on its right: the carousel's right
   // arrow reaches 14px into it, and the scrollbar sits clear of both.
@@ -40,10 +41,10 @@ Item {
   property var sources: []
   // Pictures from the answer, saved by overview.py to a folder in RAM.
   property var images: []
-  // The answer's blocks (text, heading, item, code), each with its citations.
+  // The answer's blocks (text, headings, lists, code, tables, maps, products,
+  // places, images; see search/overview.js), each with its citations.
   property var blocks: []
-  // Quick web results (for a name: a brand, a site), shown as cards when
-  // there are no pictures.
+  // Quick web results (for a name: a brand, a site), as two cards.
   property var links: []
   property string searchUrl: ""
   // Google asked whether a person is searching: Verify shows its page to answer.
@@ -97,7 +98,43 @@ Item {
     }
   }
 
-  implicitHeight: layout.implicitHeight
+  // The island's view (a Surface) eases its content in as the island grows
+  // to it: a touch smaller and higher until it's there (its `grown`). Growing
+  // for the account menu isn't arriving, so meanwhile the answer undoes that
+  // ease, and stays put.
+  readonly property var surface: { var p = parent; while (p && p.grown === undefined) p = p.parent; return p }
+  readonly property real grownNow: surface ? surface.grown : 1
+  readonly property bool menuMoving: accountButton.shown || accountButton.menuReach > 0
+  transform: [
+    Scale {
+      origin.x: answer.width / 2
+      xScale: answer.menuMoving ? 1 / (0.985 + 0.015 * answer.grownNow) : 1
+      yScale: xScale
+    },
+    Translate { y: answer.menuMoving ? 6 * (1 - answer.grownNow) : 0 }
+  ]
+  // While the account menu is open, a click anywhere else on the answer
+  // closes it (and does nothing else); the header, above, works as ever.
+  MouseArea {
+    anchors.fill: parent
+    z: 5
+    visible: accountButton.menuOpen
+    function inside(item, x, y) {
+      var p = mapToItem(item, x, y)
+      return p.x >= 0 && p.y >= 0 && p.x < item.width && p.y < item.height
+    }
+    onPressed: function(mouse) {
+      // On the menu or the header: theirs (passed on to them).
+      if (inside(accountButton.menuArea, mouse.x, mouse.y) || inside(answerHeader, mouse.x, mouse.y)) {
+        mouse.accepted = false
+        return
+      }
+      accountButton.menuOpen = false
+    }
+  }
+  // Tall enough for the account menu too, while it's open (it hangs below the
+  // header, over the answer).
+  implicitHeight: Math.max(layout.implicitHeight, accountButton.height + accountButton.menuReach)
 
   onActiveChanged: {
     if (active) {
@@ -110,7 +147,7 @@ Item {
   // Esc closes a large image first, then the answer.
   Keys.onEscapePressed: { if (expandedImage) expandedImage = ""; else host.view = "rest" }
   // Google's answer keeps a search box on top: clicking it, "/", or typing
-  // (its first letter, carried over) goes back to the launcher.
+  // (its first letter, carried over) goes back to the menu's search.
   Keys.onPressed: function(event) {
     if (!google || thinking) return
     if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
@@ -127,6 +164,7 @@ Item {
   }
 
   function start(q) {
+    searchedAs = ask.account ? ask.account.index : -1
     question = String(q || "").trim()
     text = ""
     error = ""
@@ -140,7 +178,9 @@ Item {
     generating = false
     generatingLabel = ""
     expandedImage = ""
-    // A new search starts fresh: sources closed, at the top, carousel at its start.
+    // A new search starts fresh: sources and the account menu closed, at the
+    // top, carousel at its start.
+    accountButton.menuOpen = false
     sourcesOpen = false
     scroller.contentY = 0
     photoCarousel.reset()
@@ -149,7 +189,9 @@ Item {
     runner.running = false
     if (provider.cli === "google") {
       searchUrl = "https://www.google.com/search?q=" + encodeURIComponent(question)
-      runner.command = ["python3", ask.overviewScript, host.theme.isLight ? "--light" : "--dark", question]
+      runner.command = ["python3", ask.overviewScript]
+        .concat(ask.signedIn && ask.account ? ["--account", String(ask.account.index)] : [])
+        .concat([host.theme.isLight ? "--light" : "--dark", question])
     } else if (provider.cli === "claude") {
       var claudeModel = String(ask.claudeModel || "haiku")
       runner.command = ["claude", "-p",
@@ -316,18 +358,7 @@ Item {
       onRead: function(line) {
         var result
         try { result = JSON.parse(line) } catch (e) { return }
-        if (result.state === "verified") answer.start(answer.question)
-      }
-    }
-  }
-  Process {
-    id: signer
-    command: ["python3", answer.ask.overviewScript, "--signin", answer.question]
-    stdout: SplitParser {
-      onRead: function(line) {
-        var result
-        try { result = JSON.parse(line) } catch (e) { return }
-        if (result.state === "signed-in") answer.start(answer.question)
+        if (result.state === "verified") answer.ask.reopen()
       }
     }
   }
@@ -338,6 +369,31 @@ Item {
       + 'case $(file -b --mime-type "$1") in image/png) e=png;; image/webp) e=webp;; *) e=jpg;; esac; '
       + 'cp "$1" "$d/google-image-$(date +%Y%m%d-%H%M%S).$e"', "sh", file]
     helper.startDetached()
+  }
+  // Searched again as another account; one picked while the account menu
+  // is open (the one in use taken off) once it closes, so nothing jumps
+  // under it.
+  property int searchedAs: -1
+  function followAccount() {
+    var now = ask.account ? ask.account.index : -1
+    if (now === searchedAs || accountButton.menuOpen) return
+    searchedAs = now
+    if (active && google && question) start(question)
+  }
+  Connections {
+    target: answer.ask
+    function onAccountChanged() { answer.followAccount() }
+  }
+  Connections {
+    target: accountButton
+    function onMenuOpenChanged() { answer.followAccount() }
+  }
+  // Google's check opens in a window on its own workspace: the island steps
+  // out of the way meanwhile (see verifier).
+  function verify() {
+    if (verifier.running) return
+    verifier.running = true
+    host.view = "rest"
   }
   function copy() { copyText(text) }
   function copyText(t) {
@@ -374,59 +430,69 @@ Item {
     // Google: the search box stays on top; it takes you back to the
     // launcher (click it, press "/", or just type). The question heads the
     // answer, scrolling with it (see blockList).
-    Rectangle {
+    // and beside it the Google account searches go as (see
+    // google/AccountButton).
+    RowLayout {
+      id: answerHeader
       visible: answer.google && !answer.thinking
       Layout.fillWidth: true
-      Layout.preferredHeight: 36
       Layout.bottomMargin: 6
-      radius: 10
-      color: againMouse.containsMouse ? answer.host.theme.fill("strong") : answer.host.theme.card
-      Text {
-        id: againIcon
-        anchors.left: parent.left
-        anchors.leftMargin: 12
-        anchors.verticalCenter: parent.verticalCenter
-        text: "󰍉"
-        color: answer.host.theme.placeholder
-        font.family: answer.host.theme.fontFamily
-        font.pixelSize: answer.host.theme.px(15)
-      }
-      Text {
-        anchors.left: againIcon.right
-        anchors.leftMargin: 11
-        anchors.verticalCenter: parent.verticalCenter
-        text: "Search or ask"
-        color: answer.host.theme.placeholder
-        font.family: answer.host.theme.textFontFamily
-        font.pixelSize: answer.host.theme.px(14)
-      }
-      // The key that opens it.
+      // Over the answer below, for the account menu that opens down onto it.
+      z: 10
+      spacing: 10
       Rectangle {
-        anchors.right: parent.right
-        anchors.rightMargin: 8
-        anchors.verticalCenter: parent.verticalCenter
-        width: 22
-        height: 22
-        radius: 6
-        color: "transparent"
-        border.width: 1
-        border.color: answer.host.theme.fill("stronger")
+        Layout.fillWidth: true
+        Layout.preferredHeight: 36
+        radius: 10
+        color: againMouse.containsMouse ? answer.host.theme.fill("strong") : answer.host.theme.card
         Text {
-          anchors.centerIn: parent
-          text: "/"
+          id: againIcon
+          anchors.left: parent.left
+          anchors.leftMargin: 12
+          anchors.verticalCenter: parent.verticalCenter
+          text: "󰍉"
+          color: answer.host.theme.placeholder
+          font.family: answer.host.theme.fontFamily
+          font.pixelSize: answer.host.theme.px(15)
+        }
+        Text {
+          anchors.left: againIcon.right
+          anchors.leftMargin: 11
+          anchors.verticalCenter: parent.verticalCenter
+          text: "Search or ask"
           color: answer.host.theme.placeholder
           font.family: answer.host.theme.textFontFamily
-          font.pixelSize: answer.host.theme.px(12)
-          font.weight: Font.Medium
+          font.pixelSize: answer.host.theme.px(14)
+        }
+        // The key that opens it.
+        Rectangle {
+          anchors.right: parent.right
+          anchors.rightMargin: 8
+          anchors.verticalCenter: parent.verticalCenter
+          width: 22
+          height: 22
+          radius: 6
+          color: "transparent"
+          border.width: 1
+          border.color: answer.host.theme.fill("stronger")
+          Text {
+            anchors.centerIn: parent
+            text: "/"
+            color: answer.host.theme.placeholder
+            font.family: answer.host.theme.textFontFamily
+            font.pixelSize: answer.host.theme.px(12)
+            font.weight: Font.Medium
+          }
+        }
+        MouseArea {
+          id: againMouse
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.IBeamCursor
+          onClicked: answer.searchAgain("")
         }
       }
-      MouseArea {
-        id: againMouse
-        anchors.fill: parent
-        hoverEnabled: true
-        cursorShape: Qt.IBeamCursor
-        onClicked: answer.searchAgain("")
-      }
+      AccountButton { id: accountButton; answer: answerView }
     }
 
     // Google making an image: its line, and a card the image's shape with a
@@ -812,7 +878,7 @@ Item {
           id: openLabel
           anchors.centerIn: parent
           text: answer.blocked ? (verifier.running ? "Verifying…" : "Verify")
-            : answer.needsSignin ? (signer.running ? "Signing in…" : "Sign in to Google") : "Open in Google"
+            : answer.needsSignin ? (answer.ask.accountBusy ? "Signing in…" : "Sign in to Google") : "Open in Google"
           color: answer.host.theme.text
           font.family: answer.host.theme.textFontFamily
           font.pixelSize: answer.host.theme.size.callout
@@ -823,8 +889,8 @@ Item {
           anchors.fill: parent
           hoverEnabled: true
           cursorShape: Qt.PointingHandCursor
-          onClicked: answer.blocked ? (verifier.running = true)
-            : answer.needsSignin ? (signer.running = true) : answer.openUrl(answer.searchUrl)
+          onClicked: answer.blocked ? answer.verify()
+            : answer.needsSignin ? answer.ask.signIn() : answer.openUrl(answer.searchUrl)
         }
       }
     }

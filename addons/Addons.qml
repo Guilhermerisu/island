@@ -176,6 +176,7 @@ Item {
       options: [
         { key: "with", label: "Ask with", detail: "Google needs nothing; the AIs use the tool you're signed in to", type: "popup", default: "google",
           choices: [{ label: "Google (AI Overview)", value: "google" }, { label: "Claude", value: "claude" }, { label: "Codex", value: "codex" }, { label: "Gemini", value: "gemini" }] },
+        { key: "account", label: "Google account", detail: "The account Google answers as (and makes images with)", type: "popup", visibleWith: "google" },
         { key: "geminiModel", label: "Gemini model", detail: "Faster answers, or more reasoning", type: "popup", default: "gemini-3.8-flash-low", visibleWith: "gemini",
           choices: [
             { label: "Gemini 3.8 Flash Low (Fastest)", value: "gemini-3.8-flash-low" },
@@ -310,6 +311,27 @@ Item {
   }
 
   // An enabled addon's root by id, or null.
+  // A "popup" option whose choices are the addon's own (its
+  // optionChoices(key), each maybe with a `trail` glyph: a second action on
+  // the choice, its optionTrailed(key, value)), its value (optionValue(key))
+  // and what a pick does (optionPicked(key, value), true when handled).
+  function optionChoices(id, key) {
+    var own = root(id)
+    return own && own.optionChoices ? own.optionChoices(key) : null
+  }
+  function optionValue(id, key) {
+    var own = root(id)
+    var v = own && own.optionValue ? own.optionValue(key) : undefined
+    return v === undefined ? option(id, key) : v
+  }
+  function pickOption(id, key, value) {
+    var own = root(id)
+    if (!(own && own.optionPicked && own.optionPicked(key, value))) setOption(id, key, value)
+  }
+  function trailOption(id, key, value) {
+    var own = root(id)
+    if (own && own.optionTrailed) own.optionTrailed(key, value)
+  }
   function root(id) {
     for (var i = 0; i < loaded.length; i++) if (loaded[i].addon.id === id) return loaded[i]
     return null
