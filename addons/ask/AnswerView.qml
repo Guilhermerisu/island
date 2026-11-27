@@ -261,7 +261,9 @@ Item {
     generatingLabel = ""
     expandedImage = ""
     // A new search starts fresh: sources and the account menu closed, at the
-    // top, carousel at its start.
+    // top, carousel at its start, nothing selected.
+    selectionOwner = null
+    selection = ""
     accountButton.menuOpen = false
     sourcesOpen = false
     scroller.scrollTo(0)
@@ -583,6 +585,22 @@ Item {
     verifier.running = true
   }
   function copy() { copyText(text) }
+  // The answer's text picked out: its block (one at a time), and a pill
+  // beside its end once the drag settles, to copy it or search it anew.
+  property Item selectionOwner: null
+  property string selection: ""
+  function selectionMoved(edit) {
+    if (edit.selectedText !== "") selectionOwner = edit
+    else if (selectionOwner === edit) selectionOwner = null
+    selection = selectionOwner ? selectionOwner.selectedText : ""
+    selectionSettled.restart()
+  }
+  Timer { id: selectionSettled; interval: 350 }
+  function clearSelection() {
+    if (selectionOwner) selectionOwner.deselect()
+    selectionOwner = null
+    selection = ""
+  }
   function copyText(t) {
     helper.command = ["wl-copy", "--", t]
     helper.startDetached()
@@ -743,6 +761,9 @@ Item {
       Layout.preferredHeight: Math.min(shownHeight, answer.madeImage ? 760
         : answer.quizItem && answer.quizItem.visible ? Screen.height - 220 : 460)
       contentHeight: shownHeight
+      // A mouse drag selects the answer's text rather than moving it (the
+      // wheel, a touchpad and touch still scroll).
+      acceptedButtons: Qt.NoButton
       clip: true
       boundsBehavior: Flickable.StopAtBounds
       // Along with the sources list opening: its time and curve.
@@ -885,8 +906,22 @@ Item {
                 radius: 1.5
                 color: answer.host.theme.fill("stronger")
               }
-              Text {
+              // Selectable: a drag picks out any part, to copy or search (see
+              // selectionPill); one selection at a time.
+              TextEdit {
                 id: blockText
+                readOnly: true
+                selectByMouse: true
+                activeFocusOnPress: false
+                persistentSelection: true
+                selectionColor: answer.host.theme.withAlpha(answer.host.theme.text, 0.28)
+                selectedTextColor: answer.host.theme.text
+                onSelectedTextChanged: answer.selectionMoved(blockText)
+                Connections {
+                  target: answer
+                  function onSelectionOwnerChanged() { if (answer.selectionOwner !== blockText) blockText.deselect() }
+                }
+                HoverHandler { cursorShape: Qt.IBeamCursor }
                 readonly property bool item: block.kind === "item"
                 readonly property string marker: item ? (block.modelData.marker || "•") + "  " : ""
                 width: parent.width
@@ -894,9 +929,11 @@ Item {
                 // code in monospace.
                 // Rich throughout (plain text escaped), so the typing and the
                 // end lay out alike.
-                text: answer.escaped(marker).replace(/ /g, "&nbsp;") + (block.typing ? answer.typeOut(block.html, Math.floor(block.typed)) : block.html)
-                textFormat: Text.RichText
-                wrapMode: block.kind === "code" ? Text.WrapAnywhere : Text.Wrap
+                // (Its lines 1.2 apart, as the rich text's own line height.)
+                text: '<div style="line-height:120%">' + answer.escaped(marker).replace(/ /g, "&nbsp;")
+                  + (block.typing ? answer.typeOut(block.html, Math.floor(block.typed)) : block.html) + "</div>"
+                textFormat: TextEdit.RichText
+                wrapMode: block.kind === "code" ? TextEdit.WrapAnywhere : TextEdit.Wrap
                 color: answer.host.theme.text
                 leftPadding: block.kind === "code" ? 14 : block.kind === "quote" ? 14 : item ? (block.modelData.level || 0) * 20 : 0
                 rightPadding: block.kind === "code" ? 14 : 0
@@ -905,13 +942,12 @@ Item {
                 // Google's page).
                 topPadding: block.kind === "heading" ? 10 : block.kind === "math" ? 6 : 0
                 bottomPadding: block.kind === "math" ? 6 : 0
-                horizontalAlignment: block.kind === "math" ? Text.AlignHCenter : Text.AlignLeft
+                horizontalAlignment: block.kind === "math" ? TextEdit.AlignHCenter : TextEdit.AlignLeft
                 font.family: block.kind === "math" ? "serif" : answer.host.theme.textFontFamily
                 font.pixelSize: block.kind === "heading" || block.kind === "math" ? answer.host.theme.size.title2
                   : answer.host.theme.size.title3
                 font.weight: block.kind === "heading" ? Font.DemiBold : Font.Normal
                 font.italic: block.kind === "quote"
-                lineHeight: 1.2
               }
             }
             CodeCard { answer: answerView; block: parent; width: parent.width }
@@ -1051,6 +1087,60 @@ Item {
           cursorShape: Qt.PointingHandCursor
           onClicked: answer.blocked ? answer.verify()
             : answer.needsSignin ? answer.ask.signIn() : answer.openUrl(answer.searchUrl)
+        }
+      }
+    }
+  }
+
+  // Over a selection, once the drag settles: Copy it, or Search it anew.
+  Rectangle {
+    id: selectionPill
+    readonly property bool shown: answer.selection.trim() !== "" && !!answer.selectionOwner && !selectionSettled.running
+    readonly property rect end: answer.selectionOwner ? answer.selectionOwner.positionToRectangle(answer.selectionOwner.selectionEnd) : Qt.rect(0, 0, 0, 0)
+    readonly property point at: answer.selectionOwner ? answer.selectionOwner.mapToItem(answer, end.x, end.y + end.height) : Qt.point(0, 0)
+    z: 20
+    visible: opacity > 0.01
+    opacity: shown ? 1 : 0
+    // In gently, out at once.
+    Behavior on opacity { id: pillFade; NumberAnimation { duration: pillFade.targetValue > 0 ? answer.host.theme.scaled(110) : 70; easing.type: Easing.OutCubic } }
+    x: Math.round(Math.max(0, Math.min(answer.width - width, at.x - width / 2)))
+    y: Math.round(Math.min(answer.height - height, at.y + 6))
+    width: pillRow.implicitWidth + 8
+    height: 32
+    radius: 16
+    color: answer.host.theme.solid("raised")
+    border.width: 1
+    border.color: answer.host.theme.hairline
+    Row {
+      id: pillRow
+      anchors.centerIn: parent
+      Repeater {
+        model: [{ label: "Copy", act: "copy" }, { label: "Search", act: "search" }]
+        delegate: Rectangle {
+          id: pillButton
+          required property var modelData
+          width: pillLabel.implicitWidth + 22
+          height: 26
+          radius: 13
+          color: pillHover.hovered ? answer.host.theme.fill("strong") : "transparent"
+          Text {
+            id: pillLabel
+            anchors.centerIn: parent
+            text: pillButton.modelData.label
+            color: answer.host.theme.text
+            font.family: answer.host.theme.textFontFamily
+            font.pixelSize: answer.host.theme.size.subheadline
+            font.weight: Font.Medium
+          }
+          HoverHandler { id: pillHover; cursorShape: Qt.PointingHandCursor }
+          TapHandler {
+            onTapped: {
+              var picked = answer.selection.trim()
+              answer.clearSelection()
+              if (pillButton.modelData.act === "copy") answer.copyText(picked)
+              else { answer.ask.question = picked; answer.start(picked) }
+            }
+          }
         }
       }
     }
