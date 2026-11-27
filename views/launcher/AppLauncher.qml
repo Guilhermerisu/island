@@ -63,11 +63,21 @@ ListPicker {
           : launcher.host.theme.fill("subtle")
         Text {
           anchors.centerIn: parent
-          visible: appRow.isAddon
+          visible: appRow.isAddon && !appRow.entry.icon
           text: appRow.isAddon ? appRow.entry.glyph || "" : ""
           color: appRow.isAddon && appRow.entry.ink ? appRow.entry.ink : launcher.host.theme.text
           font.family: "JetBrainsMono Nerd Font"
           font.pixelSize: launcher.host.theme.px(19)
+        }
+        // An addon row's own picture (a logo), in place of its glyph.
+        Image {
+          anchors.centerIn: parent
+          visible: appRow.isAddon && !!appRow.entry.icon
+          width: 20; height: 20
+          source: appRow.isAddon && appRow.entry.icon ? appRow.entry.icon : ""
+          sourceSize.width: 48
+          sourceSize.height: 48
+          fillMode: Image.PreserveAspectFit
         }
         Image {
           id: appIcon

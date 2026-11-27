@@ -18,7 +18,8 @@ Addon {
   }
 
   readonly property var providers: ({
-    google: { name: "Google", cli: "google", glyph: "", tile: "#ffffff", ink: "#4285f4" },
+    // The coloured G, on no tile.
+    google: { name: "Google", cli: "google", glyph: "", icon: Qt.resolvedUrl("../../assets/google-g.svg"), tile: "transparent", ink: "#4285f4" },
     claude: { name: "Claude", cli: "claude", glyph: "", tile: "#d97757", ink: "#ffffff" },
     codex: { name: "Codex", cli: "codex", glyph: "", tile: "#f2f2f2", ink: "#000000" },
     gemini: { name: "Gemini", cli: "agy", glyph: "✦", tile: "#1a73e8", ink: "#ffffff" }
@@ -162,7 +163,7 @@ Addon {
   // The Ask row: first when the text reads like a question.
   function launcherRow(text) {
     return {
-      glyph: provider.glyph, tile: provider.tile, ink: provider.ink,
+      glyph: provider.glyph, icon: provider.icon || "", tile: provider.tile, ink: provider.ink,
       label: "Ask " + provider.name, detail: "“" + text + "”",
       first: looksLikeQuestion(text),
       run: function() { askAddon.ask(text) }
