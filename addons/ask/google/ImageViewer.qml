@@ -72,6 +72,7 @@ PanelWindow {
       anchors.bottom: frame.top
       anchors.bottomMargin: 10
       spacing: 6
+      CopyImageButton { answer: viewer.answer; file: viewer.file; onPicture: true }
       DownloadButton { answer: viewer.answer; file: viewer.file; onPicture: true }
       IconButton {
         answer: viewer.answer

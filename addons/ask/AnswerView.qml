@@ -550,6 +550,12 @@ Item {
   }
   // Saves a picture (a file the search kept) to the Downloads folder, named
   // by the time, with its type's extension.
+  // Copies a picture (a file the search kept) to the clipboard, as an image
+  // of its own type.
+  function copyImage(file) {
+    helper.command = ["sh", "-c", 'wl-copy --type "$(file -b --mime-type "$1")" < "$1"', "sh", file]
+    helper.startDetached()
+  }
   function saveImage(file) {
     helper.command = ["sh", "-c", 'd=$(xdg-user-dir DOWNLOAD 2>/dev/null); [ -n "$d" ] && [ "$d" != "$HOME" ] || d="$HOME/Downloads"; mkdir -p "$d"; '
       + 'case $(file -b --mime-type "$1") in image/png) e=png;; image/webp) e=webp;; *) e=jpg;; esac; '

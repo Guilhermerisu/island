@@ -38,12 +38,21 @@ ClippingRectangle {
     cursorShape: Qt.PointingHandCursor
     onClicked: if (made.block.modelData.src !== "pending") made.answer.expandedImage = made.block.modelData.src
   }
-  DownloadButton {
-    answer: made.answer
-    file: made.visible && made.block.modelData.src !== "pending" ? made.block.modelData.src : ""
-    onPicture: true
+  // Copy and Download, in its corner.
+  Row {
     anchors.right: parent.right
     anchors.bottom: parent.bottom
     anchors.margins: 10
+    spacing: 6
+    CopyImageButton {
+      answer: made.answer
+      file: made.visible && made.block.modelData.src !== "pending" ? made.block.modelData.src : ""
+      onPicture: true
+    }
+    DownloadButton {
+      answer: made.answer
+      file: made.visible && made.block.modelData.src !== "pending" ? made.block.modelData.src : ""
+      onPicture: true
+    }
   }
 }
