@@ -23,7 +23,22 @@ Addon {
     codex: { name: "Codex", cli: "codex", glyph: "", tile: "#f2f2f2", ink: "#000000" },
     gemini: { name: "Gemini", cli: "agy", glyph: "✦", tile: "#1a73e8", ink: "#ffffff" }
   })
-  readonly property var provider: providers[addon.option("with")] || providers.google
+  // Google's answers are read in WebKitGTK (see search/overview.py). Without
+  // it, Ask switches to Claude for good (kept even if WebKit turns up later:
+  // only installing it from the settings switches back), and the settings
+  // offer to install it.
+  property bool webkitReady: true
+  Process {
+    running: true
+    command: ["python3", "-c", "import gi; gi.require_version('WebKit2', '4.1'); from gi.repository import WebKit2"]
+    onExited: function(code) {
+      askAddon.webkitReady = code === 0
+      if (!askAddon.webkitReady && askAddon.chosen === askAddon.providers.google)
+        askAddon.host.addons.setOption("ask", "with", "claude")
+    }
+  }
+  readonly property var chosen: providers[addon.option("with")] || providers.google
+  readonly property var provider: chosen === providers.google && !webkitReady ? providers.claude : chosen
   // Reads a search's AI Overview off Google in a hidden web view.
   readonly property string overviewScript: String(Qt.resolvedUrl("search/overview.py")).replace(/^file:\/\//, "")
   // Opens a link in the default browser: its open window, or the first empty workspace.
@@ -107,7 +122,10 @@ Addon {
   }
   Process { id: removeJob; onExited: askAddon.removeNext() }
 
-  // The settings: "Google account", a menu of the accounts (as the answer's).
+  // The settings: "Google account", a menu of the accounts (as the answer's),
+  // with WebKit there; "Install WebKit" without it (not wired up yet).
+  function optionShown(key) { return key === "webkit" ? !webkitReady : key === "account" ? webkitReady : true }
+  function buttonLabel(key) { return key === "webkit" ? "Install WebKit" : "" }
   function optionChoices(key) {
     if (key !== "account") return null
     if (!signedIn) return [{ label: accountBusy ? "Signing in…" : "Sign in", value: "signin" }]

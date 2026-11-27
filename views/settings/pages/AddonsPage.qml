@@ -198,8 +198,10 @@ ColumnLayout {
                   required property var modelData
                   required property int index
                   readonly property var value: page.addons.option(addon.modelData.id, modelData.key)
-                  // An option for one choice of "with" (Ask AI's model for its AI).
-                  visible: !modelData.visibleWith || page.addons.option(addon.modelData.id, "with") === modelData.visibleWith
+                  // An option for one choice of "with" (Ask AI's model for its AI),
+                  // or one the addon shows only at times.
+                  visible: (!modelData.visibleWith || page.addons.option(addon.modelData.id, "with") === modelData.visibleWith)
+                    && page.addons.optionShown(addon.modelData.id, modelData.key)
                   function pick(value) { page.addons.setOption(addon.modelData.id, modelData.key, value) }
                   view: page.view
                   label: modelData.label || modelData.key
@@ -208,13 +210,23 @@ ColumnLayout {
                   Loader {
                     sourceComponent: optionRow.modelData.type === "popup" ? popUpOption
                       : optionRow.modelData.type === "segmented" ? segmentedOption
-                      : optionRow.modelData.type === "text" ? textOption : switchOption
+                      : optionRow.modelData.type === "text" ? textOption
+                      : optionRow.modelData.type === "button" ? buttonOption : switchOption
                     Component {
                       id: switchOption
                       SettingsSwitch {
                         view: page.view
                         checked: !!optionRow.value
                         onToggled: function(on) { optionRow.pick(on) }
+                      }
+                    }
+                    // A button: its label and press are the addon's own.
+                    Component {
+                      id: buttonOption
+                      SettingsButton {
+                        view: page.view
+                        label: page.addons.buttonLabel(addon.modelData.id, optionRow.modelData.key) || optionRow.modelData.label
+                        onClicked: page.addons.pressButton(addon.modelData.id, optionRow.modelData.key)
                       }
                     }
                     Component {

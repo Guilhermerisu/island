@@ -13,8 +13,10 @@ Item {
   // Each addon: id, name, icon (and its color, and optionally iconLayers drawn
   // in its place, see PaneIcon), description, whether it starts enabled, its
   // root file (relative to this folder), and its options
-  // ({ key, label, detail, type: "switch" | "popup" | "segmented" | "text",
-  // default, choices, placeholder, icon (a text field's leading glyph) }).
+  // ({ key, label, detail, type: "switch" | "popup" | "segmented" | "text"
+  // | "button", default, choices, placeholder, icon (a text field's leading
+  // glyph) }). A button's label and press are the addon's (see Addon.qml's
+  // buttonLabel and buttonPressed).
   // `describedWith` ({ key, text }) shows that option in the description
   // once it's set, `text`'s %1 standing for its value. Its views' keybindings are tagged with its id in
   // companion/bindings.sh. `zone` offers the addon as a zone of the control
@@ -177,6 +179,7 @@ Item {
         { key: "with", label: "Ask with", detail: "Google needs nothing; the AIs use the tool you're signed in to", type: "popup", default: "google",
           choices: [{ label: "Google (AI Overview)", value: "google" }, { label: "Claude", value: "claude" }, { label: "Codex", value: "codex" }, { label: "Gemini", value: "gemini" }] },
         { key: "account", label: "Google account", detail: "The account Google answers as (and makes images with)", type: "popup", visibleWith: "google" },
+        { key: "webkit", label: "WebKit", detail: "Google's answers are read in WebKitGTK, which isn't installed", type: "button" },
         { key: "geminiModel", label: "Gemini model", detail: "Faster answers, or more reasoning", type: "popup", default: "gemini-3.8-flash-low", visibleWith: "gemini",
           choices: [
             { label: "Gemini 3.8 Flash Low (Fastest)", value: "gemini-3.8-flash-low" },
@@ -311,6 +314,11 @@ Item {
   }
 
   // An enabled addon's root by id, or null.
+  // Whether an option shows, when the addon decides (its optionShown(key)).
+  function optionShown(id, key) {
+    var own = root(id)
+    return own && own.optionShown ? own.optionShown(key) : true
+  }
   // A "popup" option whose choices are the addon's own (its
   // optionChoices(key), each maybe with a `trail` glyph: a second action on
   // the choice, its optionTrailed(key, value)), its value (optionValue(key))
@@ -331,6 +339,15 @@ Item {
   function trailOption(id, key, value) {
     var own = root(id)
     if (own && own.optionTrailed) own.optionTrailed(key, value)
+  }
+  // A "button" option's label, and its press, both the addon's own.
+  function buttonLabel(id, key) {
+    var own = root(id)
+    return own && own.buttonLabel ? own.buttonLabel(key) : ""
+  }
+  function pressButton(id, key) {
+    var own = root(id)
+    if (own && own.buttonPressed) own.buttonPressed(key)
   }
   function root(id) {
     for (var i = 0; i < loaded.length; i++) if (loaded[i].addon.id === id) return loaded[i]
