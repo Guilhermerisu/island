@@ -169,6 +169,9 @@ Addon {
   signal searchRequested()
   // Esc, from the `answer` keybinding (see Island.qml).
   signal escapeRequested()
+  // Pictures pasted into the launcher's search go with the question: only
+  // to Google (see SearchField's takesImages).
+  readonly property bool takesPictures: provider && provider.cli === "google"
   // The answer's state (set by AnswerView): "working", "done", or "" (none).
   property string answerState: ""
   halo: host.view === "answer" ? "" : answerState

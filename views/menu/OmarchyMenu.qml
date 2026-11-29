@@ -17,6 +17,7 @@ ListPicker {
   id: menu
   // Its search takes pictures pasted in, for Ask (when it asks from here).
   takesImages: activeMenu === "root" && host.addons.isEnabled("ask") && !!host.addons.option("ask", "menuSearch")
+    && !!host.addons.root("ask") && host.addons.root("ask").takesPictures
   placeholder: activeMenu === "root"
     ? (host.addons.option("ask", "menuSearch") ? ["Search"].concat(host.addons.launcherHints).join(" or ") : "Search")
     : MenuModel.pathFor(items_, activeMenu)

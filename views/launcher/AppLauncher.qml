@@ -16,7 +16,7 @@ import "file:///usr/share/omarchy/shell/services/AppSearch.js" as AppSearch
 ListPicker {
   id: launcher
   // Its search takes pictures pasted in, for Ask.
-  takesImages: host.addons.isEnabled("ask")
+  takesImages: host.addons.isEnabled("ask") && !!host.addons.root("ask") && host.addons.root("ask").takesPictures
   // 42 px rows, 2 px apart, lit one at a time (the pointer moves the
   // selection).
   rowHeight: 42
