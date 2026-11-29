@@ -7,11 +7,11 @@ browser is driven by automation. overview.js reads the answer off the page;
 the same search is one click away in the user's own browser, at "url".
 Every page goes out by one address (see one_address_proxy).
 
-  overview.py [--account N] [--fresh] [--image FILE…] [--light|--dark] "question"
+  overview.py [--account N] [--image FILE…] [--light|--dark] "question"
       prints the result as one line of JSON:
       {state, blocks, sources, links, photos, url}
       As one of the profile's accounts (its index, Google's authuser), in
-      the island's look; --fresh skips the saved answer; --image (up to 10)
+      the island's look; --image (up to 10)
       asks about pictures along with the words. While Google writes, lines {"state": "partial", …}
       come first: the answer so far, its pictures "pending" where they'll
       be. While Google makes an image, a line {"state": "generating",
@@ -56,8 +56,10 @@ import re
 import shutil
 import signal
 import sys
+import threading
 import time
 import urllib.parse
+import uuid
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -67,16 +69,11 @@ TIMEOUT_MAKING = 120
 T0 = time.time()
 BROWSER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
 
-# Answers and their pictures are kept for a while in a folder in RAM
-# ($XDG_RUNTIME_DIR, a tmpfs gone at logout), so asking again shows them at
-# once without searching Google again. Hard limits: room is made *before* an
-# answer is written, and an answer never takes more than ENTRY_MAX, so the
-# folder never holds more than CACHE_MAX.
-CACHE = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "island-search")
-CACHE_MAX = 10 << 20
+# Nothing Google answers is kept: asked again, it's searched again. Only an
+# answer's pictures are, while it's open (see turn_folder), an answer's at
+# most ENTRY_MAX.
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
 ENTRY_MAX = 3 << 20
-CACHE_ENTRIES = 20
-CACHE_TTL = 15 * 60
 PICTURE_MAX = 900 << 10
 ICON_MAX = 64 << 10
 MADE_MAX = 2800 << 10                # an image Google made, at full size
@@ -101,67 +98,6 @@ def search_url(query, ai=False, account=None):
 
 def profile_dir():
     return os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "island", "search-webkit")
-
-
-# --- The cache ---------------------------------------------------------------
-
-def cache_key(query, light=False, account=None):
-    """One answer per question, look (light or dark: code colours differ)
-    and account."""
-    normal = " ".join(query.lower().split()).rstrip("?!. ") + (" light" if light else "") + (" @%s" % account if account else "")
-    return hashlib.sha1(normal.encode()).hexdigest()[:16]
-
-
-def folder_size(path):
-    total = 0
-    for root, _, files in os.walk(path):
-        for name in files:
-            try:
-                total += os.path.getsize(os.path.join(root, name))
-            except OSError:
-                pass
-    return total
-
-
-def prune_cache(room):
-    """Drop expired answers, then the oldest, until at most CACHE_ENTRIES - 1
-    remain and `room` more bytes fit under CACHE_MAX."""
-    entries = []
-    for name in os.listdir(CACHE):
-        path = os.path.join(CACHE, name)
-        if not os.path.isdir(path):
-            try:
-                os.remove(path)
-            except OSError:
-                pass
-            continue
-        try:
-            mtime = os.path.getmtime(path)
-        except OSError:
-            continue
-        if time.time() - mtime > CACHE_TTL:
-            shutil.rmtree(path, ignore_errors=True)
-        else:
-            entries.append((mtime, path, folder_size(path)))
-    entries.sort()
-    total = sum(size for _, _, size in entries)
-    while entries and (len(entries) >= CACHE_ENTRIES or total + room > CACHE_MAX):
-        _, path, size = entries.pop(0)
-        shutil.rmtree(path, ignore_errors=True)
-        total -= size
-
-
-def cached(query, light, account=None):
-    path = os.path.join(CACHE, cache_key(query, light, account), "answer.json")
-    try:
-        if time.time() - os.path.getmtime(path) <= CACHE_TTL:
-            with open(path, encoding="utf-8") as f:
-                answer = json.load(f)
-            answer["cached"] = True
-            return answer
-    except (OSError, ValueError):
-        pass
-    return None
 
 
 def fetch(src, limit):
@@ -269,7 +205,7 @@ def pending(result):
         return value
     # (Google's mark that it's done goes along: not yet, with the words all
     # written, it's still making something, a quiz say.)
-    partial = mark_pictures({k: v for k, v in result.items() if k not in ("images", "imageSlots", "loaded", "length", "generating")})
+    partial = mark_pictures({k: v for k, v in result.items() if k not in ("images", "imageSlots", "loaded", "length", "generating", "threads")})
     partial["photos"] = ["pending"] * min(max(len(result.get("images") or []), result.get("imageSlots") or 0), PHOTOS)
     partial["links"] = partial.get("links") or []
     partial["state"] = "partial"
@@ -292,43 +228,18 @@ def drop_unsaved(result):
     return result
 
 
-# Blocks that are live or made for each asking (a quiz, an image Google
-# made): an answer holding one is never saved, so asking again brings a new
-# one.
-INTERACTIVE = ("quiz", "generated", "making", "choices", "file")
-
-
-def brief(result):
-    """A short note with nothing to back it (a daily limit reached, "can't
-    make images"): a few short paragraphs, no sources, citations or
-    pictures (as the island's AnswerView tells a notice). Never saved:
-    asking again should try again."""
-    blocks = result.get("blocks") or []
-    if not blocks or len(blocks) > 3 or result.get("sources") or result.get("links") or result.get("images"):
-        return False
-    if any(b.get("kind") != "text" or b.get("cites") for b in blocks):
-        return False
-    return sum(len(b.get("text") or "") for b in blocks) < 300
-
-
-def save_answer(query, result, light, account=None, keep=True):
-    """Save the answer's pictures (into result, as file paths) and the answer
-    (not one with something made for each asking: see INTERACTIVE; nor a
-    short notice: see brief; nor one `keep` is false for: one about
-    pictures, the same words alone being another question, or a
-    conversation's later answer)."""
-    cacheable = keep and not any(b.get("kind") in INTERACTIVE for b in result.get("blocks") or []) \
-        and not brief(result)
-    entry = os.path.join(CACHE, cache_key(query, light, account))
-    shutil.rmtree(entry, ignore_errors=True)
-    prune_cache(room=ENTRY_MAX)
+def save_answer(result, folder):
+    """Save the answer's pictures (into result, as file paths) in `folder`,
+    its turn's own (see turn_folder)."""
+    entry = folder
     os.makedirs(entry, mode=0o700, exist_ok=True)
     used = [0]
 
     def keep(src, data):
         """Write a picture into the answer's folder, if it fits under
-        ENTRY_MAX (64K kept for answer.json); its path, or ""."""
-        if not data or used[0] + len(data) > ENTRY_MAX - (64 << 10):
+        ENTRY_MAX and in the conversation's room (see make_room); its path,
+        or ""."""
+        if not data or used[0] + len(data) > ENTRY_MAX or not make_room(len(data), turn_of(entry)):
             return ""
         name = os.path.join(entry, hashlib.sha1(src.encode()).hexdigest()[:16])
         if not os.path.exists(name):
@@ -420,22 +331,15 @@ def save_answer(query, result, light, account=None, keep=True):
         source["icon"] = keep(*found) if found else picture(source.get("icon"), ICON_MAX)
         source.pop("thumb", None)
 
-    if not cacheable:
-        return
-    text = json.dumps(result, ensure_ascii=False)
-    if len(text.encode()) <= 64 << 10:
-        with open(os.path.join(entry, "answer.json"), "w", encoding="utf-8") as f:
-            f.write(text)
-
 
 # --- Files Google makes --------------------------------------------------------
 # A file Google made (a CSV, a PDF, a document) is fetched as soon as the
 # page shows it (see fetch_file_early), into a folder of its own, with a
-# preview of it: so it's looked at in the island before it's saved
-# anywhere, and saving it is a copy. Its link lasts a while only, and what's
-# made for one asking isn't cached (see INTERACTIVE).
+# preview of it (see file_preview): so it's looked at in the island before
+# it's saved anywhere, and saving it is a copy. Its link lasts a while
+# only. One the island can't show is opened in the user's own app for it.
 
-FILES = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "island-files")
+FILES = os.path.join(RUNTIME, "island-files")
 FILE_MAX = 60 << 20                  # past this: no preview, saved from Google's link
 FILES_TTL = 60 * 60                  # (the island clears them when the answer closes)
 PREVIEW_PAGES = 10
@@ -443,6 +347,63 @@ PREVIEW_ROWS = 100
 PREVIEW_COLUMNS = 30
 PREVIEW_LINES = 400
 OFFICE = ("docx", "doc", "odt", "rtf", "xlsx", "xls", "ods", "pptx", "ppt", "odp")
+
+
+# Each answer of a conversation keeps what it holds (its pictures, the
+# files Google made in it) with the files, a folder each (the island clears
+# them when the conversation closes). The open conversation's take at most
+# CONVERSATION_MAX in all: room is made before anything's written, its
+# earliest answers' folders (and files previewed for the island) going
+# first, never a later answer's for an earlier one.
+CONVERSATION = uuid.uuid4().hex[:12]
+CONVERSATION_MAX = 80 << 20
+ROOM = threading.Lock()
+
+
+def folder_size(path):
+    total = 0
+    for root, _, names in os.walk(path):
+        for name in names:
+            try:
+                total += os.path.getsize(os.path.join(root, name))
+            except OSError:
+                pass
+    return total
+
+
+def make_room(size, turn):
+    """Room for `size` more bytes in the conversation (answer `turn`'s):
+    files previewed for the island go first (the oldest first), then the
+    answers before `turn` (the earliest first). Whether it fits."""
+    with ROOM:
+        try:
+            names = os.listdir(FILES)
+        except OSError:
+            return size <= CONVERSATION_MAX
+        total = folder_size(FILES)
+        if total + size <= CONVERSATION_MAX:
+            return True
+        previews = sorted((n for n in names if n.startswith("preview-")),
+                          key=lambda n: os.path.getmtime(os.path.join(FILES, n)))
+        earlier = sorted((int(m.group(1)), n) for n in names
+                         for m in [re.match(r"turn-%s-(\d+)$" % CONVERSATION, n)] if m and int(m.group(1)) < turn)
+        for name in previews + [n for _, n in earlier]:
+            path = os.path.join(FILES, name)
+            total -= folder_size(path)
+            shutil.rmtree(path, ignore_errors=True)
+            if total + size <= CONVERSATION_MAX:
+                return True
+        return False
+
+
+def turn_of(folder):
+    """The answer a turn's folder is for (see turn_folder)."""
+    m = re.search(r"-(\d+)$", folder or "")
+    return int(m.group(1)) if m else 0
+
+
+def turn_folder(turn):
+    return os.path.join(FILES, "turn-%s-%d" % (CONVERSATION, turn))
 
 
 def prune_files():
@@ -664,15 +625,17 @@ def file_preview(path, kind, folder):
             "text": "\n".join(lines[:PREVIEW_LINES]), "more": len(lines) > PREVIEW_LINES}
 
 
-def keep_file(block):
-    """Fetch a file block's file and preview it (into the block: path, name,
-    size, preview). One over FILE_MAX isn't fetched: its name and size only,
-    marked tooLarge (the island saves it from its link). Left as it was if
-    it can't be fetched (the island then offers its link)."""
+def keep_file(block, turn):
+    """Fetch a file block's file (into `turn`'s folder: see turn_folder) and
+    preview it (into the block: path, name, size, preview). One over
+    FILE_MAX, or with no room left in the conversation (see make_room),
+    isn't kept: its name and size only, marked tooLarge (the island saves it
+    from its link). Left as it was if it can't be fetched (the island then
+    offers its link)."""
     href = block.get("href") or ""
     if not href.startswith("https://"):
         return block
-    folder = os.path.join(FILES, hashlib.sha1(href.encode()).hexdigest()[:16])
+    folder = os.path.join(turn, "file-" + hashlib.sha1(href.encode()).hexdigest()[:16])
     kind = (block.get("type") or "").lower()
     try:
         req = urllib.request.Request(href, headers={"User-Agent": BROWSER_AGENT})
@@ -685,7 +648,7 @@ def keep_file(block):
     except Exception as e:  # noqa: BLE001
         print("[file] %s" % e, file=sys.stderr, flush=True)
         return block
-    if length > FILE_MAX or len(data) > FILE_MAX:
+    if length > FILE_MAX or len(data) > FILE_MAX or (data and not make_room(len(data), turn_of(turn))):
         block.update({"name": name, "size": max(length, len(data)), "type": kind, "tooLarge": True})
         return block
     if not data:
@@ -706,7 +669,8 @@ def keep_file(block):
 
 def fetch_file_early(poll, block):
     """Start fetching (and previewing) a file as soon as the page shows it,
-    while Google's still writing around it: by the answer's end it's in."""
+    while Google's still writing around it: by the answer's end it's in
+    (in the answer's folder, poll's "folder")."""
     href = block.get("href") or ""
     early = poll.setdefault("files", {})
     if not href or href in early:
@@ -714,14 +678,15 @@ def fetch_file_early(poll, block):
     os.makedirs(FILES, mode=0o700, exist_ok=True)
     prune_files()
     pool = ThreadPoolExecutor(max_workers=1)
-    early[href] = pool.submit(keep_file, dict(block))
+    early[href] = pool.submit(keep_file, dict(block), poll.get("folder") or turn_folder(0))
     pool.shutdown(wait=False)
     mark("file seen: fetching")
 
 
-def keep_files(result, early=None):
-    """Every file the answer has: the ones fetched early (see
-    fetch_file_early) as they came, the rest fetched now, side by side."""
+def keep_files(result, folder, early=None):
+    """Every file the answer has (in `folder`, its turn's): the ones fetched
+    early (see fetch_file_early) as they came, the rest fetched now, side by
+    side."""
     files = [b for b in result.get("blocks") or [] if b.get("kind") == "file"]
     if not files:
         return
@@ -731,7 +696,7 @@ def keep_files(result, early=None):
     def kept(block):
         job = early.get(block.get("href"))
         try:
-            got = job.result(timeout=90) if job else keep_file(dict(block))
+            got = job.result(timeout=90) if job else keep_file(dict(block), folder)
         except Exception as e:  # noqa: BLE001
             print("[file] %s" % e, file=sys.stderr, flush=True)
             return
@@ -746,8 +711,7 @@ def keep_files(result, early=None):
 def only_search():
     """One search at a time: a new one stops the one still running (another
     monitor's island, or one left behind), then holds a lock until it ends."""
-    os.makedirs(CACHE, mode=0o700, exist_ok=True)
-    pid_file = os.path.join(os.path.dirname(CACHE), "island-search.pid")
+    pid_file = os.path.join(RUNTIME, "island-search.pid")
     try:
         with open(pid_file) as f:
             old = int(f.read().strip() or 0)
@@ -919,9 +883,10 @@ def verify(query, light=False, account=None):
     let through at once (no check asked), that's it, unseen; on Google's
     check (or nowhere after a while), the same page moves into a window on
     its own workspace, for the user to answer. Let through (a window closed
-    on the search counts too), it prints {"state": "verified"} and reads the
-    answer itself, as a search does, in that page (Google's pass holds for
-    the address it was answered from: see one_address_proxy)."""
+    on the search counts too), it prints {"state": "verified"}, and that's
+    all: the island asks again, on a page of its own, which the pass holds
+    for (it holds for the address it was answered from: see
+    one_address_proxy)."""
     # Offscreen, as the searches (see main): drawn in software.
     os.environ.setdefault("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
     os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
@@ -1050,8 +1015,7 @@ def verify(query, light=False, account=None):
         emit({"state": "closed"})
         return 0
     emit({"state": "verified"})
-    view.disconnect_by_func(on_load)
-    return read_answer(query, light, account, search_url(query), view=view)
+    return 0
 
 
 def offscreen_page(url, script, wait=8):
@@ -1326,19 +1290,27 @@ PRESS_ENTER = """(() => {
 })()"""
 
 
-def read_answer(query, light, account, url, view=None, images=()):
+def read_answer(query, light, account, url, view=None, images=(), thread=None):
     """Reads the AI Mode answer to `query` off Google, printing it as it's
     written (see pending) and then whole, its pictures saved (see
     save_answer). In a new hidden page, or in `view` (see verify: the page
-    just let through, the search loaded in it again)."""
+    just let through, the search loaded in it again). Or `thread`, one of
+    the account's conversations, whole (see read_thread). Then the page
+    stays open while the island shows it, for the conversation to go on
+    (see converse)."""
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("WebKit2", "4.1")
     from gi.repository import GLib, Gtk, WebKit2
 
     with open(os.path.join(HERE, "overview.js"), encoding="utf-8") as f:
-        script = ("location.pathname.startsWith('/sorry') ? JSON.stringify({state: 'blocked'}) : "
+        reader = ("location.pathname.startsWith('/sorry') ? JSON.stringify({state: 'blocked'}) : "
                   + f.read().strip().rstrip(";"))
+
+    # The latest answer, or (a conversation read whole) the one at `turn`.
+    def script_for(turn=None):
+        return "var islandTurn = %s;\n%s" % ("null" if turn is None else int(turn), reader)
+    script = script_for()
 
     # Pages in the island's look (Google's code colours are made for it).
     Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", not light)
@@ -1354,7 +1326,7 @@ def read_answer(query, light, account, url, view=None, images=()):
     window.show_all()
 
     fresh_poll = {"shape": None, "still": 0, "waited": 0, "started": False, "last": None, "final": None, "making": False, "thinking": False, "told": "", "files": {}, "shown": None}
-    poll = dict(fresh_poll, t0=time.time())
+    poll = dict(fresh_poll, t0=time.time(), folder=turn_folder(0))
 
     # Settles the search once: the first outcome wins and the loop ends;
     # saving and printing come after it, never inside a poll's callback.
@@ -1380,6 +1352,9 @@ def read_answer(query, light, account, url, view=None, images=()):
                 ended[0] = True
                 Gtk.main_quit()
             return False
+        # (Ended another way: its fallback, late, would quit the wait that
+        # follows, for the island's next command.)
+        end.ended = ended
         return end
 
     def last_touches():
@@ -1405,6 +1380,7 @@ def read_answer(query, light, account, url, view=None, images=()):
                     poll["final"] = again
             except (GLib.Error, ValueError):
                 pass
+            end.ended[0] = True
             last_touches()
 
         def waited(view_, task):
@@ -1450,7 +1426,7 @@ def read_answer(query, light, account, url, view=None, images=()):
             return
         # (After "another quiz": only the conversation's new answer. A page
         # with none yet, Google's check, say, is read as ever.)
-        if poll.get("after_turns") and (result.get("turns") or 0) <= poll["after_turns"]:
+        if poll.get("after_turns") and (result.get("turns") or 0) <= poll["after_turns"] and result.get("state") != "blocked":
             return
         poll["last"] = result
         # A file Google made: fetched as soon as it shows.
@@ -1554,6 +1530,11 @@ def read_answer(query, light, account, url, view=None, images=()):
 
     def on_load(view_, event):
         mark("page %s" % event.value_nick)
+        # Sent on to Google's check (a reply's page can be, as a search's):
+        # said at once, rather than read as an answer that never comes.
+        if event == WebKit2.LoadEvent.COMMITTED and urllib.parse.urlparse(view_.get_uri() or "").path.startswith("/sorry"):
+            finish({"state": "blocked"})
+            return
         # With pictures: put to AI Mode once its page is up (Google's code
         # done setting out its question box), a moment after.
         if event == WebKit2.LoadEvent.FINISHED and poll.get("ask_later"):
@@ -1618,8 +1599,9 @@ def read_answer(query, light, account, url, view=None, images=()):
         page = "https://www.google.com/search?" + urllib.parse.urlencode(dict({"udm": "50"}, **({"authuser": account} if account is not None else {})))
         poll["ask_later"] = ask_with_pictures
         view.load_uri(page)
-    else:
+    elif not thread:
         view.load_uri(search_url(query, ai=True, account=account))
+
     def time_up(t0):
         if poll["t0"] != t0:
             return False                         # (a round since)
@@ -1627,43 +1609,222 @@ def read_answer(query, light, account, url, view=None, images=()):
                 and time.time() - t0 < TIMEOUT_MAKING:
             return True                          # making an image, a quiz, a file: keep waiting
         return finish(poll["last"])
-    GLib.timeout_add_seconds(TIMEOUT, time_up, poll["t0"])
-    Gtk.main()
-    result = deliver(query, light, account, url, poll, keep=not images)
 
-    # A quiz stays playable on Google's page: kept open while the island
-    # shows it, for its "Create another quiz" (Google makes the next in the
-    # same conversation, so never the same one). The island says "another"
-    # on stdin; stdin closing (the answer closed) ends it.
-    # Choices Google asks stay answerable the same way: "choose" and the
-    # picks (JSON) on stdin, marked and sent on its page.
-    while keeps_page(result) and not sys.stdin.isatty():
+    told = {"threads": None}
+
+    def recount_threads(t0):
+        def got(view_, task):
+            try:
+                threads = json.loads(view_.evaluate_javascript_finish(task).to_string())
+            except (GLib.Error, ValueError):
+                return
+            if poll["t0"] == t0 and threads and threads != told["threads"]:
+                told["threads"] = threads
+                tell_threads(threads)
+        view.evaluate_javascript(THREADS, -1, None, None, None, got)
+        return False
+
+    # A wait of the page's, run to its end (or `seconds`): a script's
+    # value, a load.
+    def run_js(code):
+        out = {"value": None, "done": False}
+
+        def done(view_, task):
+            try:
+                out["value"] = view_.evaluate_javascript_finish(task).to_string()
+            except GLib.Error:
+                pass
+            out["done"] = True
+            Gtk.main_quit()
+        view.evaluate_javascript(code, -1, None, None, None, done)
+        # (Till it's done: never cut short by another's quit.)
+        while not out["done"]:
+            Gtk.main()
+        return out["value"]
+
+    def pause(seconds):
+        over = {"done": False}
+
+        def up():
+            over["done"] = True
+            Gtk.main_quit()
+            return False
+        GLib.timeout_add(int(seconds * 1000), up)
+        while not over["done"]:
+            Gtk.main()
+
+    if thread:
+        result = read_thread(thread, light, account, view, run_js, pause, script_for, poll)
+    else:
+        GLib.timeout_add_seconds(TIMEOUT, time_up, poll["t0"])
+        Gtk.main()
+        result = deliver(url, poll, folder=turn_folder(0))
+
+    # The conversation goes on, on the page, while the island shows it; its
+    # commands on stdin, one a line; stdin closing (the answer closed) ends
+    # it. "reply <words, as JSON>": Google asked on (its own question box);
+    # "choose <picks, as JSON>": the choices Google asked marked and sent
+    # (see CHOOSE); "another": a quiz's "Create another quiz". Each brings
+    # the conversation's next answer, read as the first was.
+    while not sys.stdin.isatty() and result.get("state") not in ("missing", "offline"):
+        # Google names a new conversation a moment after its first answer:
+        # its list looked at again meanwhile, told if it's changed.
+        for wait in (3, 8):
+            GLib.timeout_add_seconds(wait, recount_threads, poll["t0"])
         command = read_command(GLib, Gtk) or ""
         if command == "another":
             view.evaluate_javascript(ANOTHER_QUIZ, -1, None, None, None, None)
         elif command.startswith("choose "):
             picks = GLib.Variant("a{sv}", {"picks": GLib.Variant("s", command[len("choose "):])})
             view.call_async_javascript_function(CHOOSE, -1, picks, None, None, None, None)
+        elif command.startswith("reply "):
+            # Its words, as JSON.
+            try:
+                words = str(json.loads(command[len("reply "):]))
+            except ValueError:
+                continue
+            asked = run_js_async(view, REPLY, {"text": words}, GLib, Gtk)
+            mark("reply %s" % asked)
+            if asked != "sent":
+                emit({"state": "error", "error": "Couldn't reach Google's conversation", "url": url})
+                continue
         else:
             break
         turns = result.get("turns") or 1
         poll.clear()
-        poll.update(fresh_poll, t0=time.time(), after_turns=turns)
+        poll.update(fresh_poll, t0=time.time(), after_turns=turns, folder=turn_folder(turns + 1))
         poll["started"] = True
         poll["want_quiz"] = command == "another"
-        # (A conversation's later answers are never saved: they'd come
-        # back for the first question.)
         GLib.timeout_add(150, tick)
         GLib.timeout_add_seconds(TIMEOUT, time_up, poll["t0"])
         Gtk.main()
-        result = deliver(query, light, account, url, poll, keep=False)
+        last = result
+        result = deliver(url, poll, folder=turn_folder(turns + 1))
+        # (Nothing new read: the conversation's still as long as it was.)
+        result.setdefault("turns", last.get("turns"))
     return 0
 
 
-def keeps_page(result):
-    """Whether the answer's page stays open: a quiz (for another), choices
-    (to answer them)."""
-    return any(b.get("kind") in ("quiz", "choices") for b in result.get("blocks") or [])
+def run_js_async(view, code, arguments, GLib, Gtk):
+    """An async function of the page's (`code`, its `arguments` as strings),
+    run to its end: its value as a string, or ""."""
+    out = {"value": "", "done": False}
+
+    def done(view_, task):
+        try:
+            out["value"] = view_.call_async_javascript_function_finish(task).to_string()
+        except GLib.Error as e:
+            out["value"] = str(e)
+        out["done"] = True
+        Gtk.main_quit()
+    args = GLib.Variant("a{sv}", {k: GLib.Variant("s", v) for k, v in arguments.items()})
+    view.call_async_javascript_function(code, -1, args, None, None, None, done)
+    while not out["done"]:
+        Gtk.main()
+    return out["value"]
+
+
+# A reply in the conversation: put in Google's own question box (its
+# textarea, the page's only one shown), and sent.
+REPLY = """
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let box = null;
+for (let t = 0; t < 50 && !box; t++) {
+  box = [...document.querySelectorAll("textarea")].find(e => e.getBoundingClientRect().width > 0);
+  if (!box) await sleep(100);
+}
+if (!box) return "no question box";
+box.focus();
+Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(box, text);
+box.dispatchEvent(new Event("input", {bubbles: true}));
+await sleep(300);
+box.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true}));
+return "sent";
+"""
+
+
+# One of the account's conversations, opened from the side bar's list (in
+# the page even while the bar is shut), on AI Mode's own page.
+OPEN_THREAD = """(() => {
+  const b = [...document.querySelectorAll("[data-thread-id]")].find(e => e.getAttribute("data-thread-id") === %s);
+  if (b) b.click();
+  return b ? "opened" : "missing";
+})()"""
+# The account's conversations, as overview.js reads them.
+THREADS = """JSON.stringify([...document.querySelectorAll("[data-thread-id]")].map(b => ({
+  id: b.getAttribute("data-thread-id"),
+  title: (b.getAttribute("aria-label") || b.textContent || "").trim().replace(/,\\s*\\d+\\s+\\S+\\s+\\d+$/, ""),
+  current: b.getAttribute("aria-current") === "true",
+})).filter(t => t.id && t.title))"""
+# Its answers so far once they're all in (each marked complete), or 0.
+THREAD_READY = """(() => {
+  if (location.pathname.startsWith("/sorry")) return -1;
+  const boxes = [...document.querySelectorAll('[data-subtree~="aimc"]')];
+  return boxes.length && boxes.every(b => b.getAttribute("data-complete") === "true") ? boxes.length : 0;
+})()"""
+
+
+def read_thread(thread, light, account, view, run_js, pause, script_for, poll):
+    """One of the account's conversations (its id), whole: AI Mode's page
+    loaded, the conversation opened from its list, each answer read with
+    what was asked for it and its pictures saved; printed as one
+    ("conversation", its turns), then the account's conversations. Its
+    last read, for the conversation to go on from."""
+    home = "https://www.google.com/search?" + urllib.parse.urlencode(dict({"udm": "50"}, **({"authuser": account} if account is not None else {})))
+    poll["started"] = True                       # (nothing read till it's open)
+    view.load_uri(home)
+    for _ in range(50):
+        pause(0.3)
+        if not view.is_loading():
+            break
+    mark("home loaded")
+    if run_js(OPEN_THREAD % json.dumps(thread)) != "opened":
+        emit({"state": "error", "error": "That conversation isn't in your Google account's history", "url": home})
+        return {"state": "error"}
+    count = 0
+    for _ in range(60):
+        pause(0.4)
+        count = int(float(run_js(THREAD_READY) or 0))
+        if count:
+            break
+    if count < 0:
+        emit({"state": "blocked", "url": home})
+        return {"state": "blocked"}
+    if not count:
+        emit({"state": "error", "error": "Couldn't open that conversation", "url": home})
+        return {"state": "error"}
+    # (Its pictures a moment to come in.)
+    pause(1.2)
+    mark("conversation open: %d answers" % count)
+    read, threads = [], None
+    for turn in range(count):
+        try:
+            result = json.loads(run_js(script_for(turn)) or "{}")
+        except ValueError:
+            result = {}
+        result.pop("raw", None)
+        threads = result.pop("threads", threads)
+        if result.get("state") != "ok":
+            continue
+        result = finished(result)
+        result.pop("turns", None)
+        read.append((turn, result))
+    # What each answer holds (its pictures, the files Google made in it)
+    # kept, the latest answers first: it opens at its end, and with no room
+    # left for all of it (see make_room), the earliest go without.
+    for turn, result in reversed(read):
+        keep_files(result, turn_folder(turn + 1))
+        try:
+            save_answer(result, turn_folder(turn + 1))
+        except Exception as e:  # noqa: BLE001
+            print("[pictures] %s" % e, file=sys.stderr, flush=True)
+        result.update(drop_unsaved(result))
+        result.pop("state", None)
+    turns = [result for _, result in read]
+    mark("conversation read")
+    emit({"state": "conversation", "turns": turns, "url": home})
+    tell_threads(threads)
+    return {"state": "ok", "turns": count}
 
 
 # The latest choices answered: each question's picks (by their values)
@@ -1698,45 +1859,76 @@ ANOTHER_QUIZ = """(() => {
 })()"""
 
 
+# What the island sent past the line read (two can come at once).
+COMMANDS = []
+
+
 def read_command(GLib, Gtk):
     """A line from the island on stdin, or None once it's closed."""
-    got = {"line": None}
+    if COMMANDS:
+        return COMMANDS.pop(0)
+    got = {"line": None, "done": False}
 
     def ready(fd, condition):
-        data = os.read(fd, 4096) if condition & GLib.IO_IN else b""
-        got["line"] = data.decode("utf-8", "replace").strip() if data else None
+        data = os.read(fd, 65536) if condition & GLib.IO_IN else b""
+        lines = [x.strip() for x in data.decode("utf-8", "replace").split("\n") if x.strip()] if data else []
+        if data and not lines:
+            return True                          # (a blank line: still waiting)
+        got["line"] = lines[0] if lines else None
+        COMMANDS.extend(lines[1:])
+        got["done"] = True
         Gtk.main_quit()
         return False
     GLib.io_add_watch(sys.stdin.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, ready)
-    Gtk.main()
+    # (Till a line comes, or stdin closes: never cut short by a page's
+    # late quit.)
+    while not got["done"]:
+        Gtk.main()
     return got["line"]
 
 
-def deliver(query, light, account, url, poll, keep=True):
-    """The answer as read, finished: cut to what's whole, its pictures
-    saved, printed."""
-    result = poll["final"] or poll["last"] or {"state": "none"}
-    for key in ("loaded", "length", "done", "generating", "imageSlots"):
+def finished(result):
+    """An answer as read, cut to what's whole: a quiz as far as Google got
+    with it (none if it made no question)."""
+    for key in ("loaded", "length", "done", "generating", "imageSlots", "thinking"):
         result.pop(key, None)
-    # A quiz as far as Google got with it (none if it made no question).
     if result.get("blocks"):
         result["blocks"] = [b for b in result["blocks"] if b.get("kind") != "quiz" or b.get("questions")]
         for b in result["blocks"]:
             if b.get("kind") == "quiz":
                 b["loading"] = False
+    return result
+
+
+def tell_threads(threads):
+    """The conversations Google keeps for the account (see overview.js), the
+    open one marked: for the island's title, and to open the conversation
+    again (see read_thread)."""
+    if threads is not None:
+        emit({"state": "meta", "threads": threads})
+
+
+def deliver(url, poll, folder):
+    """The answer as read, finished: cut to what's whole, its pictures
+    saved in `folder` (its turn's), printed, and the account's
+    conversations after it."""
+    result = poll["final"] or poll["last"] or {"state": "none"}
+    threads = result.pop("threads", None)
+    result = finished(result)
     result["url"] = url
     if result.get("state") == "ok":
-        keep_files(result, poll.get("files"))
-        # The cache is a nicety: if saving fails, the answer still shows.
+        keep_files(result, folder, poll.get("files"))
+        # If saving its pictures fails, the answer still shows.
         try:
-            save_answer(query, result, light, account, keep)
+            save_answer(result, folder)
         except Exception as e:  # noqa: BLE001
-            print("[cache] %s" % e, file=sys.stderr, flush=True)
+            print("[pictures] %s" % e, file=sys.stderr, flush=True)
             # Pictures not saved don't go out as addresses (the island shows
             # files only): left out.
             result = drop_unsaved(result)
     mark("answer sent")
     emit(result)
+    tell_threads(threads)
     return result
 
 
@@ -1766,12 +1958,18 @@ def main(argv):
         emit({"accounts": sign_out()})
         return 0
     # Options, in any order: as one of the profile's accounts (its index,
-    # Google's authuser); past the saved answer (Google's made anew: another
-    # quiz); in the island's look (pages, and Google's code colours, match).
-    account, fresh, light, images = None, False, False, []
+    # Google's authuser); in the island's look (pages, and Google's code
+    # colours, match).
+    account, light, images, thread = None, False, [], None
     while args[:1] and args[0].startswith("--"):
         if args[0] == "--account" and len(args) > 1:
             account = args[1] if args[1].isdigit() else None
+            args = args[2:]
+            continue
+        # One of the account's conversations, opened whole (its id: see
+        # read_thread).
+        if args[0] == "--thread" and len(args) > 1:
+            thread = args[1]
             args = args[2:]
             continue
         # Pictures asked about along with the words (up to 10).
@@ -1780,21 +1978,14 @@ def main(argv):
                 images.append(args[1])
             args = args[2:]
             continue
-        fresh = fresh or args[0] == "--fresh"
         light = args[0] == "--light" or (light and args[0] != "--dark")
         args = args[1:]
     query = " ".join(args).strip()
     url = search_url(query)
-    if not query and not images:
+    if not query and not images and not thread:
         emit({"state": "error", "error": "nothing to search", "url": url})
         return 1
     _lock = only_search()
-    # (Never a saved answer with pictures: the same words about other
-    # pictures are another question.)
-    answer = None if fresh or images else cached(query, light, account)
-    if answer:
-        emit(answer)
-        return 0
 
     # Offscreen there's no GL context for WebKit's GPU compositing: draw in
     # software (WebKit can't start offscreen otherwise).
@@ -1818,7 +2009,7 @@ def main(argv):
     except Exception:  # noqa: BLE001
         pass
 
-    return read_answer(query, light, account, url, images=images)
+    return read_answer(query, light, account, url, images=images, thread=thread)
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv))

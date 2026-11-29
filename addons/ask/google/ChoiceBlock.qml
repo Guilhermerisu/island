@@ -4,8 +4,10 @@ import "../../../components"
 // Google asking which (a colour, a style) before it goes on (see
 // overview.js readChoices): each question with its options (one, or several
 // for checkboxes), and its button (Google's own words), on once each has a
-// pick. Sent, Google's page is answered (see AnswerView's choose) and its
-// next answer comes in.
+// pick. Sent, Google's page is answered (see AnswerView's choose): the
+// picks go in the conversation as the user's message, and Google's next
+// answer comes after them. Answered (an earlier turn), they stay as they
+// were, not to be answered again.
 Column {
   id: choices
   required property var answer
@@ -20,8 +22,11 @@ Column {
   readonly property var questions: block.kind === "choices" ? block.modelData.questions || [] : []
   // Each question's picks (the options' values).
   property var picks: []
-  readonly property bool ready: questions.length > 0
+  readonly property bool ready: questions.length > 0 && block.live && !answer.busy && answer.written
     && questions.every(function(q, i) { return (picks[i] || []).length > 0 })
+  // The picks, as the user's message: each question's, a line.
+  readonly property string said: questions.map(function(q, i) { return (picks[i] || []).join(", ") })
+    .filter(function(x) { return x }).join("\n")
   function toggle(i, value, several) {
     var next = picks.slice()
     var mine = (next[i] || []).slice()
@@ -101,6 +106,7 @@ Column {
             readonly property bool hovered: containsMouse
             anchors.fill: parent
             hoverEnabled: true
+            enabled: choices.block.live
             cursorShape: Qt.PointingHandCursor
             onClicked: choices.toggle(question.index, option.modelData, question.modelData.several)
           }
@@ -111,6 +117,7 @@ Column {
 
   // Google's button (its own words), on once each question has a pick.
   Item {
+    visible: choices.block.live
     width: parent.width
     height: sendButton.height
     PillButton {
@@ -121,7 +128,7 @@ Column {
       label: choices.block.kind === "choices" && choices.block.modelData.send ? choices.block.modelData.send : "Send"
       trailing: "→"
       enabled: choices.ready
-      onClicked: choices.answer.choose(choices.picks)
+      onClicked: choices.answer.choose(choices.picks, choices.said)
     }
   }
 }

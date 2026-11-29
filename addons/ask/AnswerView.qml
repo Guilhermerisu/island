@@ -11,12 +11,14 @@ import "google/languages.js" as Languages
 
 // Answers to what's typed in the launcher. Google (the default): its AI Mode
 // answer read off the search (see search/overview.py), laid out as on its
-// page (its parts in google/), with the search box on top and the Google
-// account it goes as. The AIs: sent through the command-line tool you're
-// signed in to (Claude Code's `claude -p`, `codex exec`, or Gemini /
-// Antigravity's `agy -p`), answered Siri-style, in large type as it
-// arrives. While either is on its way, three dots at the island's resting
-// height. Esc closes (and stops a pending answer).
+// page (its parts in google/), a conversation to go on with (a reply box
+// at its foot, the account's conversations in the menu top left, the
+// Google account it goes as top right). The AIs: sent through the
+// command-line tool you're signed in to (Claude Code's `claude -p`, `codex
+// exec`, or Gemini / Antigravity's `agy -p`), answered Siri-style, in large
+// type as it arrives. While either is on its way, three dots at the
+// island's resting height. Closed while it's on its way, it goes on in the
+// background (see AskAddon).
 Item {
   id: answer
   required property var host
@@ -36,9 +38,6 @@ Item {
   // Google's answer: its blocks, sources, pictures and quick web results, and
   // the search itself, to open in the browser.
   readonly property bool google: provider && provider.cli === "google"
-  // Google's answer keeps this gutter on its right: the carousel's right
-  // arrow reaches 14px into it, and the scrollbar sits clear of both.
-  readonly property int gutter: google ? 34 : 0
   property var sources: []
   // Pictures from the answer, saved by overview.py to a folder in RAM.
   property var images: []
@@ -59,14 +58,11 @@ Item {
   property string generatingLabel: ""
   // An image shown large, over the whole screen (a file path), or "".
   property string expandedImage: ""
-  // A file Google made, previewed over the screen (see google/FileViewer).
+  // A file (one Google made, one attached) previewed over the screen (see
+  // google/FileViewer).
   property var previewedFile: null
   // The answer is an image Google made (or is making).
   readonly property bool madeImage: blocks.some(function(b) { return b.kind === "generated" || b.kind === "making" })
-  // A file Google made (see google/FileCard), or tried to: the code it ran
-  // for it, folded (see google/CodeCard). Made for this asking, not a
-  // search to open in Google.
-  readonly property bool madeFile: blocks.some(function(b) { return b.kind === "file" || (b.kind === "code" && b.folded) })
   // A notice rather than an answer (a limit's note, a sign-in, Google's
   // check, an error, no answer): shown clean, without the answer's close.
   readonly property bool notice: needsSignin || blocked || error !== "" || generating || brief
@@ -86,8 +82,6 @@ Item {
   // Google still writing: the answer so far shows, written out as it comes
   // (see the blocks' typing), its pictures held in place until the end.
   property bool streaming: false
-  // Written out quickly (a saved answer: no waiting on Google to pace).
-  property bool quickTyping: false
   // Google's mark that it's done, as the answer streams in; not yet, with
   // the words all written, for a moment: it's making something more.
   property bool googleDone: false
@@ -98,8 +92,97 @@ Item {
   // The block being written out (those before it are); past the last, all.
   property int typingAt: 0
   readonly property bool written: typingAt >= blockModel.count
-  // The sources list under the answer, open or not; closed for each search.
-  property bool sourcesOpen: false
+  // Google's answer is a conversation, as on its page (AI Mode): the
+  // turns before the latest (each what was asked and Google's answer to
+  // it), shown above it; the latest is the answer above (its blocks,
+  // sources, pictures), what was asked for it `asked`. A reply goes on
+  // with it (see reply), as do Google's choices answered and another
+  // quiz.
+  property var pastTurns: []
+  readonly property int turnIndex: pastTurns.length
+  // The rows before the latest turn: shown whole (any still being written
+  // out finished at once, so nothing above the new message moves).
+  property int settledRows: 0
+  // A later turn shows as the first did: its message at the top of the
+  // view (it glides up there as it's sent), its answer coming in under it,
+  // the island at its usual height; a block to see whole (a quiz, an image
+  // Google made) grows the island to its end, no more; the next message,
+  // back to the usual (see the scroller's height, and turnRoom).
+  // The latest turn's message (its row), and where it is in the list (-1
+  // till it's laid out).
+  property Item latestAsked: null
+  // The latest turn's block to see whole (a quiz, an image Google made or
+  // is making), if it has one: the island grows to its end, no further
+  // (what comes after it, choices say, scrolls as ever).
+  property Item grower: null
+  // (Its bubble's top: a later message's row has some room above it,
+  // apart from the turn before.)
+  readonly property real askedGap: host.theme.px(18)
+  // (The first message: the list's top, no room above it.)
+  readonly property real turnTop: !latestAsked ? -1 : turnIndex === 0 ? 0
+    : latestAsked.y > 0 ? latestAsked.y + askedGap : -1
+  // The view moving by itself (`attached`: from a message sent, an answer
+  // opened, the arrow below, till it's scrolled by hand; back at the end,
+  // again): a turn making something (a quiz, an image, a file) keeps its
+  // message at the top; any other follows its answer down as it's written
+  // out, its message at the top first. Always gliding, never jumping.
+  property bool attached: false
+  property bool glideNext: false
+  readonly property bool makingTurn: generating || stillMaking
+    || blocks.some(function(b) { return /^(quiz|generated|making|file)$/.test(b.kind) })
+  readonly property real turnStart: turnIndex === 0 ? 0 : turnTop
+  function attach() {
+    attached = true
+    glideNext = true
+    keepInView()
+  }
+  function detach() {
+    attached = false
+    viewGlide.stop()
+  }
+  function keepInView() {
+    if (!attached || turnStart < 0) return
+    var to = Math.max(0, makingTurn ? Math.min(scroller.maxY, turnStart) : scroller.maxY)
+    if (landing) {
+      viewGlide.stop()
+      glideNext = false
+      scroller.contentY = to
+      return
+    }
+    // (Kept on a turn's message: held there; following: chased, smoothly.)
+    if (glideNext || viewGlide.running || !makingTurn) {
+      glideNext = false
+      if (viewGlide.running && Math.abs(viewGlide.to - to) < 0.5) return
+      viewGlide.stop()
+      viewGlide.to = to
+      viewGlide.start()
+    } else {
+      scroller.contentY = to
+    }
+  }
+  onTurnStartChanged: keepInView()
+  onMakingTurnChanged: { glideNext = true; keepInView() }
+  // The arrow's: down to the end (a turn making something: left there;
+  // any other: following its answer again).
+  function toBottom() {
+    if (!makingTurn) { attach(); return }
+    attached = false
+    viewGlide.stop()
+    viewGlide.to = scroller.maxY
+    viewGlide.start()
+  }
+  property string asked: ""
+  // The conversations Google keeps for the account, the open one marked
+  // (see overview.py's tell_threads): the answer's title.
+  property var threads: []
+  readonly property string title: {
+    var open = threads.filter(function(t) { return t.current })[0]
+    return open ? open.title : pastTurns.length ? pastTurns[0].asked : question
+  }
+  // Waiting for the first answer: the dots alone, at the island's resting
+  // height (see thinking); a later one waits under its question.
+  readonly property bool waiting: thinking && !inChat
+  readonly property bool inChat: turnIndex > 0
 
   // What the model is told, plus facts about this install so answers about
   // the desktop are concrete instead of guesses: where things are
@@ -184,7 +267,8 @@ Item {
       // Opened with nothing under way (from the command line, say): searched
       // here.
       if (!session) start(ask.question)
-      Qt.callLater(function() { answer.forceActiveFocus() })
+      else attach()
+      Qt.callLater(function() { if (answer.google) replyField.forceActiveFocus(); else answer.forceActiveFocus() })
     } else {
       previewedFile = null
       expandedImage = ""
@@ -213,6 +297,7 @@ Item {
   }
   // The answer gone: its search stopped, its files deleted.
   function dismiss() {
+    queued = null
     runner.running = false
     previewedFile = null
     expandedImage = ""
@@ -222,10 +307,10 @@ Item {
     ask.answerState = ""
   }
   Keys.onEscapePressed: pressEscape()
-  // Google's answer keeps a search box on top: clicking it, "/", or typing
-  // (its first letter, carried over) goes back to the menu's search.
+  // Typing (the reply box having lost the keyboard to a click) goes on in
+  // the reply box: its first letter carried over.
   Keys.onPressed: function(event) {
-    if (thinking) return
+    if (waiting) return
     // Scrolling the answer: arrows a step, Page Up/Down most of a view,
     // Home/End its ends.
     var step = { [Qt.Key_Up]: -64, [Qt.Key_Down]: 64, [Qt.Key_PageUp]: -scroller.height * 0.85,
@@ -237,16 +322,17 @@ Item {
     }
     if (!google) return
     if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
+    // (Enter, the reply box not yet holding the keyboard: sent all the same.)
+    if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !(event.modifiers & Qt.ShiftModifier)) {
+      event.accepted = true
+      sendReply()
+      return
+    }
     var t = event.text
     if (!t || t.length !== 1 || t.charCodeAt(0) < 32 || t.charCodeAt(0) === 127) return
     event.accepted = true
-    searchAgain(t === "/" ? "" : t)
-  }
-  // Back to the Omarchy menu's search (Super+Space's "Search or ask"), at
-  // its top level, with what was typed already in.
-  function searchAgain(seed) {
-    host.menuRoute = "root"
-    host.view = "menu"
+    replyField.forceActiveFocus()
+    replyField.insert(replyField.cursorPosition, t)
   }
 
   // The answer's quiz, if it has one (see QuizBlock).
@@ -254,52 +340,158 @@ Item {
   // Something to play or answer in it (a quiz, Google's choices): the
   // answer shows whole (the island stretching to it), without Open in
   // Google.
-  readonly property bool playable: (!!quizItem && quizItem.visible)
-    || blocks.some(function(b) { return b.kind === "choices" })
+  readonly property bool playable: !!quizItem && quizItem.visible
   // Brings `item` whole into view (its bottom, without losing its top).
   function reveal(item) {
     // (Every block carries a quiz, hidden unless it is one: only a shown
     // one is brought into view.)
     if (!item || !item.visible) return
+    detach()
     var y = item.mapToItem(scroller.contentItem, 0, 0).y
     var to = scroller.contentY
     if (y + item.height > to + scroller.height) to = y + item.height - scroller.height
     if (y < to) to = y
     scroller.glideTo(to)
   }
-  // `fresh`: past the saved answer (a new quiz, say: Google makes another).
-  function start(q, fresh) {
+  function start(q) {
     searchedAs = ask.account ? ask.account.index : -1
     question = String(q || "").trim()
     clear()
+    asked = question
     if ((!question && !(ask.questionImages || []).length) || !provider) return
     session = true
     busy = true
     ask.answerState = "working"
-    runner.running = false
     clearFiles()
-    launch(fresh)
+    launch()
+    // The answer followed down as it's written out (see attached).
+    attach()
   }
   // Another quiz, Google's own (its "Create another quiz" on the page the
-  // search keeps open for it: never the same one), the answer cleared for
-  // it; the page gone (a saved answer), the question asked anew.
+  // conversation keeps open: never the same one), as the conversation's
+  // next turn; the page gone, the question asked anew.
   function anotherQuiz() {
-    if (!runner.running) { start(question, true); return }
-    clear()
-    busy = true
-    runner.write("another\n")
+    if (!runner.running) { start(question); return }
+    goOn("New quiz", "another")
   }
   // Google's choices answered (each question's picks): marked and sent on
-  // its page, kept open for it; its next answer comes in, the answer
-  // cleared for it.
-  function choose(picks) {
+  // its page; the picks are the user's message (`said`), its next answer
+  // comes after them.
+  function choose(picks, said) {
     if (!runner.running) return
-    clear()
-    busy = true
-    runner.write("choose " + JSON.stringify(picks) + "\n")
+    goOn(said || "", "choose " + JSON.stringify(picks))
   }
-  // A clean slate for an answer.
+  function sendReply() {
+    if (!replyBar.sendable) return
+    var words = replyField.text
+    replyField.text = ""
+    reply(words)
+  }
+  // A reply (the reply box's), asked on in the conversation; the page gone
+  // (it ended: an error), asked as a new question.
+  function reply(words) {
+    words = String(words || "").trim()
+    if (!words || busy || !written) return
+    if (!runner.running) {
+      ask.question = words
+      ask.questionImages = []
+      start(words)
+      return
+    }
+    goOn(words, "reply " + JSON.stringify(words))
+  }
+  // The answer so far goes up into the conversation, the user's message
+  // under it (shown at once, the dots under it), and `command` goes to
+  // Google's page (see overview.py's read_answer); the next answer comes
+  // in as the first did.
+  property string lastCommand: ""
+  function goOn(message, command) {
+    pastTurns = pastTurns.concat([{ asked: asked, pictures: turnIndex === 0 ? (ask.questionImages || []).slice() : [],
+                                    blocks: blocks, sources: sources, photos: images, links: links }])
+    freshTurn()
+    settledRows = blockModel.count
+    typingAt = Math.max(typingAt, blockModel.count)
+    asked = message
+    lastCommand = command
+    busy = true
+    compose()
+    runner.write(command + "\n")
+    attach()
+  }
+  // A conversation read whole (opened again: see resume): its turns, the
+  // last one the answer.
+  function loadConversation(turns) {
+    var list = (turns || []).map(function(t) {
+      return { asked: t.asked || "", pictures: [], blocks: t.blocks || [], photos: t.photos || [], links: t.links || [],
+               sources: (t.sources || []).filter(function(s) { return (s.link || s.href) && (s.site || s.title) }) }
+    })
+    var last = list.pop()
+    if (!last) { error = "Couldn't open that conversation"; busy = false; return }
+    pastTurns = list
+    question = list.length ? list[0].asked : last.asked
+    ask.question = question
+    asked = last.asked
+    sources = last.sources
+    images = last.photos
+    links = last.links
+    text = plainText(last.blocks)
+    // Shown whole, at its end at once: not written out, nor scrolled down
+    // to (it's all there already).
+    busy = false
+    setBlocks(last.blocks)
+    settledRows = blockModel.count
+    typingAt = blockModel.count
+    landing = true
+    landed.restart()
+    attach()
+  }
+  // A conversation opened whole: the view put at its end, no glide, while
+  // it settles (pictures coming in, rows laid out).
+  property bool landing: false
+  Timer { id: landed; interval: 800; onTriggered: answer.landing = false }
+  // A sources list opened (a turn's, or the answer's), brought into view:
+  // down to its end, but never past the footer's top reaching the
+  // answer's (a long list then scrolls on from there, its "sources" button
+  // still in view).
+  function revealSources(footer) {
+    detach()
+    Qt.callLater(function() {
+      // (Where the list will end, open: it grows meanwhile.)
+      var top = footer.mapToItem(scroller.contentItem, 0, 0).y
+      var end = top + footer.openHeight - scroller.height
+      revealSourcesGlide.glideTo(Math.max(scroller.contentY, Math.min(end, top)))
+    })
+  }
+  // A clean slate for an answer: a new conversation.
+  // The latest turn whose message opened (see the bubble's): each opens
+  // once.
+  property int lastOpened: -1
   function clear() {
+    pastTurns = []
+    lastOpened = -1
+    asked = ""
+    searchUrl = ""
+    settledRows = 0
+    attached = false
+    viewGlide.stop()
+    replyField.text = ""
+    freshTurn()
+    blockModel.clear()
+    typingAt = 0
+    expandedImage = ""
+    previewedFile = null
+    // A new search starts fresh: the menus closed, at the top, nothing
+    // selected; no conversation marked open till Google says which.
+    threads = threads.map(function(t) { return { id: t.id, title: t.title, current: false } })
+    selFrom = null
+    selTo = null
+    selectionMarks = []
+    selection = ""
+    accountButton.menuOpen = false
+    scroller.scrollTo(0)
+  }
+  // The latest answer, empty (the conversation before it kept).
+  function freshTurn() {
     quizItem = null
     text = ""
     error = ""
@@ -307,40 +499,39 @@ Item {
     images = []
     blocks = []
     links = []
-    searchUrl = ""
     blocked = false
     needsSignin = false
     generating = false
     streaming = false
     googleDone = false
-    quickTyping = false
-    blockModel.clear()
-    typingAt = 0
     generatingLabel = ""
-    expandedImage = ""
-    previewedFile = null
-    // A new search starts fresh: sources and the account menu closed, at the
-    // top, carousel at its start, nothing selected.
-    selFrom = null
-    selTo = null
-    selectionMarks = []
-    selection = ""
-    accountButton.menuOpen = false
-    sourcesOpen = false
-    scroller.scrollTo(0)
-    photoCarousel.reset()
+    turnNote = ""
+    sourcesFooter.open = false
   }
-  function launch(fresh) {
+  // Runs `command`; one still running (a conversation's page kept open)
+  // stops first, and this starts once it's gone (so its end isn't taken
+  // for this one's: see the runner's onExited).
+  property var queued: null
+  function run(command) {
+    if (runner.running) {
+      queued = command
+      runner.running = false
+      return
+    }
+    runner.command = command
+    runner.running = true
+  }
+  function launch() {
+    var command
     if (provider.cli === "google") {
       searchUrl = "https://www.google.com/search?q=" + encodeURIComponent(question)
-      runner.command = ["python3", ask.overviewScript]
+      command = ["python3", ask.overviewScript]
         .concat(ask.signedIn && ask.account ? ["--account", String(ask.account.index)] : [])
-        .concat(fresh ? ["--fresh"] : [])
         .concat([].concat.apply([], (ask.questionImages || []).map(function(f) { return ["--image", f] })))
         .concat([host.theme.isLight ? "--light" : "--dark", question])
     } else if (provider.cli === "claude") {
       var claudeModel = String(ask.claudeModel || "haiku")
-      runner.command = ["claude", "-p",
+      command = ["claude", "-p",
         "--setting-sources", "", "--strict-mcp-config", "--tools", "",
         "--model", claudeModel, "--no-session-persistence",
         "--output-format", "stream-json", "--include-partial-messages", "--verbose",
@@ -351,16 +542,16 @@ Item {
       // approve a tool call.
       var geminiModel = String(ask.geminiModel || "gemini-3.8-flash-low")
       var effort = /high/.test(geminiModel) ? "high" : /medium/.test(geminiModel) ? "medium" : "low"
-      runner.command = ["sh", "-c", 'command -v agy >/dev/null || { echo "Gemini CLI (agy) not found" >&2; exit 127; }; exec agy -p "$1" --model "$2" --effort "$3" --output-format stream-json --disable-slash-commands < /dev/null',
+      command = ["sh", "-c", 'command -v agy >/dev/null || { echo "Gemini CLI (agy) not found" >&2; exit 127; }; exec agy -p "$1" --model "$2" --effort "$3" --output-format stream-json --disable-slash-commands < /dev/null',
         "sh", systemPrompt + "\n\nQuestion: " + question, geminiModel, effort]
     } else {
       // Codex adds anything piped to it to the prompt and waits for the
       // pipe to close, so give it an empty stdin.
       var codexModel = String(ask.codexModel || "gpt-5.6-terra")
-      runner.command = ["sh", "-c", 'exec codex exec -m "$2" --json --skip-git-repo-check --ephemeral -s read-only "$1" < /dev/null',
+      command = ["sh", "-c", 'exec codex exec -m "$2" --json --skip-git-repo-check --ephemeral -s read-only "$1" < /dev/null',
         "sh", systemPrompt + "\n\nQuestion: " + question, codexModel]
     }
-    runner.running = true
+    run(command)
   }
 
   // One line of JSON from overview.py: the overview's blocks as plain text
@@ -400,7 +591,17 @@ Item {
     }).join("\n\n")
   }
   function handleOverview(result) {
+    // The account's conversations (for the title, and the open one's id).
+    if (result.state === "meta") {
+      threads = result.threads || []
+      return
+    }
     if (result.url) searchUrl = result.url
+    if (result.state === "conversation") {
+      if (resuming) { runner.write(resuming + "\n"); resuming = ""; return }
+      loadConversation(result.turns)
+      return
+    }
     if (result.state === "generating") {
       // The answer so far, with the image's card where the image will be
       // (at the end, when Google hasn't placed it yet).
@@ -413,25 +614,23 @@ Item {
       return
     }
     generating = false
-    // A saved answer is written out quickly (it's all there already).
-    quickTyping = !!result.cached
     if (result.state === "partial") {
       googleDone = !!result.done
-      setBlocks(result.blocks || [])
       sources = (result.sources || []).filter(function(s) { return (s.link || s.href) && (s.site || s.title) })
       images = result.photos || []
       links = result.links || []
       streaming = true
+      setBlocks(result.blocks || [])
       return
     }
     streaming = false
     if (result.state === "ok") {
       text = plainText(result.blocks)
-      setBlocks(result.blocks || [])
       sources = (result.sources || []).filter(function(s) { return (s.link || s.href) && (s.site || s.title) })
       // The carousel's pictures, saved by overview.py.
       images = result.photos || []
       links = result.links || []
+      setBlocks(result.blocks || [])
     } else if (result.state === "none") {
       text = "No AI Overview for this search."
     } else if (result.state === "unreadable") {
@@ -451,7 +650,21 @@ Item {
     } else {
       error = String(result.error || "Couldn't search Google")
     }
+    // A later answer in the conversation that didn't come: said in its
+    // place, the conversation kept above it (Google's check keeps its
+    // Verify, below).
+    if (turnIndex > 0 && !/^(ok|blocked|signin)$/.test(result.state)) failTurn(error || text)
     busy = false
+    compose()
+  }
+  // A later answer that didn't come: why, in Google's place (see the
+  // "notice" row), the conversation kept above it.
+  property string turnNote: ""
+  function failTurn(why) {
+    error = ""
+    text = why
+    turnNote = why
+    compose()
   }
 
   // The blocks, kept in blockModel by changing only what changed (each a
@@ -460,6 +673,30 @@ Item {
   ListModel { id: blockModel }
   function setBlocks(list) {
     blocks = list
+    compose()
+  }
+  // The conversation as rows (blockModel's): each turn its message (the
+  // user's, on the right), its photos and quick links, its blocks, and, a
+  // turn done, its sources; the latest turn's sources close the answer
+  // (see sourcesFooter). Each row carries its turn.
+  function compose() {
+    var rows = []
+    function turn(t, k) {
+      rows.push({ kind: "asked", text: t.asked || "", pictures: t.pictures || [], turn: k })
+      if ((t.photos || []).length) rows.push({ kind: "photos", photos: t.photos, turn: k })
+      if ((t.links || []).length) rows.push({ kind: "links", links: t.links, turn: k })
+      ;(t.blocks || []).forEach(function(b) { rows.push(Object.assign({}, b, { turn: k })) })
+      if (k < turnIndex) rows.push({ kind: "sources", sources: t.sources || [], blocks: (t.sources || []).length ? [] : t.blocks || [], turn: k })
+    }
+    pastTurns.forEach(turn)
+    turn({ asked: asked, pictures: turnIndex === 0 ? ask.questionImages || [] : [], blocks: blocks, photos: images, links: links }, turnIndex)
+    // Google's check, a sign-in, a later answer that didn't come: said in
+    // Google's place, its button (if it has one) with it.
+    if (blocked || needsSignin || turnNote)
+      rows.push({ kind: "notice", text: turnNote || text, action: blocked ? "verify" : needsSignin ? "signin" : "", turn: turnIndex })
+    setRows(rows)
+  }
+  function setRows(list) {
     for (var i = 0; i < list.length; i++) {
       var json = JSON.stringify(list[i])
       if (i >= blockModel.count) blockModel.append({ json: json })
@@ -560,13 +797,23 @@ Item {
     stdout: SplitParser { onRead: function(line) { answer.handle(line) } }
     stderr: StdioCollector { id: runnerErr; waitForEnd: true }
     onExited: function(code) {
+      // The one before, stopped for this: now it's gone, this starts.
+      if (answer.queued) {
+        runner.command = answer.queued
+        answer.queued = null
+        runner.running = true
+        return
+      }
       // Google's search ending without its answer (stopped, or failed):
       // said in the log, for working out why.
       if (answer.google && answer.busy)
         console.warn("[ask] Google's search ended without its answer (exit " + code + "): "
           + String(runnerErr.text || "").trim().split("\n").slice(-3).join(" | "))
-      if (answer.busy && !answer.text && !answer.error)
-        answer.error = code === 0 ? "No answer came back" : (String(runnerErr.text || "").trim().split("\n").pop() || "Couldn't get an answer")
+      if (answer.busy && !answer.text && !answer.error) {
+        var why = code === 0 ? "No answer came back" : (String(runnerErr.text || "").trim().split("\n").pop() || "Couldn't get an answer")
+        if (answer.google && answer.turnIndex > 0) answer.failTurn(why)
+        else answer.error = why
+      }
       answer.busy = false
     }
   }
@@ -586,22 +833,25 @@ Item {
         var result
         try { result = JSON.parse(line) } catch (e) { return }
         if (result.state === "verified") answer.verified = true
-        else if (result.state && result.state !== "closed") answer.handleOverview(result)
       }
     }
-    // Not let through (the check closed): Google's check again.
+    // Let through: asked again (see verify); not (the check closed):
+    // Google's check again. Either way the island has the keyboard back.
     onExited: {
       answer.handOver(false)
       if (!answer.verified) showBlocked()
-      else if (answer.busy && !answer.text && !answer.error) { answer.error = "No answer came back"; answer.busy = false }
+      else if (answer.verifyThread) answer.resume()
+      else answer.start(answer.question)
       answer.verified = false
     }
   }
   property bool verified: false
   function showBlocked() {
     busy = false
-    text = "Google wants to check it's you. Verify once, and the search runs again."
+    text = turnIndex > 0 ? "Google wants to check it's you. Verify once, and your message goes again."
+      : "Google wants to check it's you. Verify once, and the search runs again."
     blocked = true
+    compose()
   }
   // While Google's check may be up (the island on its dots), the island
   // lets go of the keyboard and the rest of the screen (the check wants
@@ -657,12 +907,19 @@ Item {
     if (p && p.kind === "pages" && p.count > 0) bits.push(p.count === 1 ? "1 page" : p.count + " pages")
     return bits.filter(function(x) { return x }).join(" · ")
   }
+  // A file looked at in the island (a picture in the image viewer; a file
+  // it reads, in the file viewer: see overview.py's file_preview). `file`:
+  // one Google made (its preview read already), or a picture's path.
+  function openFile(file) {
+    if (!file) return
+    if (typeof file === "string") { expandedImage = file; return }
+    if (file.preview) previewedFile = file
+  }
   // The files a search fetched (see overview.py's FILES) go with its
-  // answer: when it closes, or another search starts. (LibreOffice's
-  // profile, for previews, stays.)
+  // answer: when it closes, or another search starts.
   Process { id: fileSweeper }
   function clearFiles() {
-    fileSweeper.command = ["sh", "-c", 'd="${XDG_RUNTIME_DIR:-/tmp}/island-files"; [ -d "$d" ] && find "$d" -mindepth 1 -maxdepth 1 ! -name office-profile -exec rm -rf {} +']
+    fileSweeper.command = ["sh", "-c", 'd="${XDG_RUNTIME_DIR:-/tmp}/island-files"; [ -d "$d" ] && find "$d" -mindepth 1 -maxdepth 1 -exec rm -rf {} +']
     fileSweeper.startDetached()
   }
   // Searched again as another account; one picked while the account menu
@@ -684,14 +941,32 @@ Item {
     function onMenuOpenChanged() { answer.followAccount() }
   }
   // Verify: the island stays, its dots up, while Google's check runs (in a
-  // window on its own workspace only if Google asks).
+  // window on its own workspace only if Google asks; see overview.py's
+  // verify). Let through: the first answer asked again; a later one (the
+  // check came on the conversation's page, on a reply), the conversation
+  // opened again and the message sent once more (see resume).
+  property string verifyThread: ""
   function verify() {
     if (verifier.running) return
+    var open = threads.filter(function(t) { return t.current })[0]
+    verifyThread = turnIndex > 0 && open ? open.id : ""
     blocked = false
     text = ""
+    turnNote = ""
     busy = true
+    compose()
     handOver(true)
     verifier.running = true
+  }
+  // Through Google's check: the conversation, open again on a page of its
+  // own (shown as it is: see handleOverview's "conversation"), and the
+  // last message sent on it again.
+  property string resuming: ""
+  function resume() {
+    resuming = lastCommand
+    run(["python3", ask.overviewScript]
+      .concat(ask.signedIn && ask.account ? ["--account", String(ask.account.index)] : [])
+      .concat(["--thread", verifyThread, host.theme.isLight ? "--light" : "--dark"]))
   }
   function copy() { copyText(text) }
   // The answer's text picked out: its block (one at a time), and a pill
@@ -802,11 +1077,13 @@ Item {
   readonly property bool thinking: busy && !text && !error && !generating && !streaming
   // While it thinks, the island at its resting height, only wider; then wide
   // enough for the answer.
-  readonly property int surfaceWidth: thinking ? 220 : google ? 740 : 580
-  readonly property int surfacePadding: thinking ? 0 : 28
+  readonly property int surfaceWidth: waiting ? 220 : google ? 860 : 580
+  // (Its reply box growing and shrinking: the island follows softly.)
+  readonly property bool surfaceCalm: google && !waiting
+  readonly property int surfacePadding: waiting ? 0 : 28
   // Google's full answer takes the island's usual corners (0: the default);
   // the dots while it thinks and the AIs' answers keep rounder ones.
-  readonly property int surfaceRadius: google && !thinking ? 0 : 44
+  readonly property int surfaceRadius: google && !waiting ? 0 : 44
   HoverHandler { id: hover }
 
   ColumnLayout {
@@ -816,129 +1093,53 @@ Item {
     spacing: 14
 
 
-    // Google: the search box stays on top; it takes you back to the
-    // launcher (click it, press "/", or just type). The question heads the
-    // answer, scrolling with it (see blockList).
-    // and beside it the Google account searches go as (see
-    // google/AccountButton).
+    // Google: the conversation's name in the middle (Google's, once it's
+    // named it; what was asked till then), and the Google account it goes
+    // as on the right (see google/AccountButton).
     RowLayout {
       id: answerHeader
-      visible: answer.google && !answer.thinking
+      visible: answer.google && !answer.waiting
       Layout.fillWidth: true
-      Layout.bottomMargin: 6
-      // Reaching into the island's margin on the right, so the search box
-      // ends where the question's capsule does (the answer keeps a gutter
-      // there); the account's photo sits past it (a wider Sign in reaches
-      // no further than a little).
-      Layout.rightMargin: -Math.max(0, Math.min(accountButton.width + spacing - answer.gutter, 16))
-      // Over the answer below, for the account menu that opens down onto it.
+      Layout.bottomMargin: 2
+      // A little into the island's margin, as far on either side.
+      Layout.rightMargin: -8
+      Layout.leftMargin: -8
+      // Over the answer below, for the menus that open down onto it.
       z: 10
       spacing: 10
-      Rectangle {
+      // (As wide as the account's button: the name in the middle.)
+      Item { Layout.preferredWidth: accountButton.width }
+      Text {
         Layout.fillWidth: true
-        Layout.preferredHeight: 36
-        radius: 10
-        color: againMouse.containsMouse ? answer.host.theme.fill("strong") : answer.host.theme.card
-        Text {
-          id: againIcon
-          anchors.left: parent.left
-          anchors.leftMargin: 12
-          anchors.verticalCenter: parent.verticalCenter
-          text: "󰍉"
-          color: answer.host.theme.placeholder
-          font.family: answer.host.theme.fontFamily
-          font.pixelSize: answer.host.theme.px(15)
-        }
-        Text {
-          anchors.left: againIcon.right
-          anchors.leftMargin: 11
-          anchors.verticalCenter: parent.verticalCenter
-          text: "Search or ask"
-          color: answer.host.theme.placeholder
-          font.family: answer.host.theme.textFontFamily
-          font.pixelSize: answer.host.theme.px(14)
-        }
-        // The key that opens it.
-        Rectangle {
-          anchors.right: parent.right
-          anchors.rightMargin: 8
-          anchors.verticalCenter: parent.verticalCenter
-          width: 22
-          height: 22
-          radius: 6
-          color: "transparent"
-          border.width: 1
-          border.color: answer.host.theme.fill("stronger")
-          Text {
-            anchors.centerIn: parent
-            text: "/"
-            color: answer.host.theme.placeholder
-            font.family: answer.host.theme.textFontFamily
-            font.pixelSize: answer.host.theme.px(12)
-            font.weight: Font.Medium
-          }
-        }
-        MouseArea {
-          id: againMouse
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.IBeamCursor
-          onClicked: answer.searchAgain("")
-        }
+        horizontalAlignment: Text.AlignHCenter
+        text: answer.title
+        elide: Text.ElideRight
+        maximumLineCount: 1
+        color: answer.host.theme.text
+        font.family: answer.host.theme.textFontFamily
+        font.pixelSize: answer.host.theme.size.body
+        font.weight: Font.DemiBold
+        // (Only while open: opening, it's the new one at once, not the
+        // last one first.)
+        Behavior on text { enabled: answer.active; SequentialAnimation {
+          NumberAnimation { target: titleFade; property: "opacity"; to: 0; duration: answer.host.theme.scaled(120) }
+          PropertyAction {}
+          NumberAnimation { target: titleFade; property: "opacity"; to: 1; duration: answer.host.theme.scaled(180) }
+        } }
+        id: titleFade
       }
       AccountButton { id: accountButton; answer: answerView }
     }
 
-    // Thinking (searching, Google's check, another quiz, a choice sent):
-    // three dots pulsing in turn, in Google's colours, each going round all
-    // four (blue, red, yellow, green) a step behind the one before, so the
-    // three together keep turning through them. Closed, the search goes
-    // on in the background (see onActiveChanged).
+    // Thinking, for the first answer (searching, Google's check, a
+    // conversation opening): the dots alone, at the island's resting
+    // height. Closed, the search goes on in the background (see
+    // onActiveChanged).
     Item {
-      id: dots
-      visible: answer.thinking
+      visible: answer.waiting
       Layout.fillWidth: true
       Layout.preferredHeight: answer.host.clockHeight
-      // Google's interface tones, as the island's ring has them (see
-      // IslandHalo).
-      readonly property var tones: ["#1a73e8", "#d93025", "#f9ab00", "#1e8e3e"]
-      // How far round the colours have come: one step a beat.
-      property real turn: 0
-      NumberAnimation on turn {
-        running: answer.thinking && answer.active
-        from: 0; to: 4; duration: 4 * 700
-        loops: Animation.Infinite
-      }
-      function colourAt(t) {
-        var i = Math.floor(t) % 4, f = t - Math.floor(t)
-        // Held on each colour most of the beat, eased into the next.
-        f = f < 0.6 ? 0 : (f - 0.6) / 0.4
-        f = f * f * (3 - 2 * f)
-        return Qt.tint(tones[i], Qt.alpha(tones[(i + 1) % 4], f))
-      }
-      Row {
-        anchors.centerIn: parent
-        spacing: 6
-        Repeater {
-          model: 3
-          delegate: Rectangle {
-            required property int index
-            width: 6
-            height: 6
-            radius: 3
-            color: dots.colourAt((dots.turn + 4 - index) % 4)
-            opacity: 0.45
-            SequentialAnimation on opacity {
-              running: answer.thinking && answer.active
-              loops: Animation.Infinite
-              PauseAnimation { duration: index * 160 }
-              NumberAnimation { to: 1; duration: 320; easing.type: Easing.OutQuad }
-              NumberAnimation { to: 0.45; duration: 320; easing.type: Easing.InQuad }
-              PauseAnimation { duration: (2 - index) * 160 + 200 }
-            }
-          }
-        }
-      }
+      ThinkingDots { anchors.centerIn: parent; running: answer.waiting && answer.active }
     }
 
     // The answer in large type, like Siri; it grows as words stream in.
@@ -946,8 +1147,10 @@ Item {
       id: scroller
       // Google's long answers: a thin, quiet bar that stays shown (it's for
       // using, not just a hint), clear of the text (see the body's width).
+      // Its bar, out in the island's margin on the right (see scrollLane):
+      // the answer's column is as wide as the reply box, nothing beside it.
       OverlayScrollbar {
-        flickable: scroller; parent: scroller; theme: answer.host.theme
+        flickable: scroller; parent: scrollLane; theme: answer.host.theme
         alwaysShown: answer.google
         // A little air above and below, so it doesn't run into the ends.
         anchors.topMargin: answer.google ? 4 : 0
@@ -956,21 +1159,41 @@ Item {
         engagedThickness: answer.google ? 5 : 9
         restAlpha: answer.google ? 0.22 : 0.4
       }
-      opacity: answer.thinking ? 0 : 1
+      opacity: answer.waiting ? 0 : 1
       visible: opacity > 0.01
-      Behavior on opacity { id: opacityMotion; MotionAnimation { theme: answer.host.theme; pace: towards(opacityMotion.targetValue, answer.thinking ? "exit" : "fade"); curve: "fade" } }
+      Behavior on opacity { id: opacityMotion; MotionAnimation { theme: answer.host.theme; pace: towards(opacityMotion.targetValue, answer.waiting ? "exit" : "fade"); curve: "fade" } }
       Layout.fillWidth: true
-      readonly property real shownHeight: blockList.visible ? blockList.implicitHeight : body.implicitHeight
-      // Google: reaching 14px left of the text, so the carousel's left arrow
-      // (half over its edge) isn't cut off; the text is moved back by `inset`.
-      readonly property real inset: answer.google ? 14 : 0
-      Layout.leftMargin: -inset
-      // An answer that's an image Google made shows whole (the image keeps
-      // to GeneratedImage's height); one with a quiz shows whole too, the
-      // island stretching as it grows (it's played on screen, unscrolled),
-      // up to the screen's height; others scroll past 460.
-      Layout.preferredHeight: Math.min(shownHeight, answer.madeImage || answer.playable ? Screen.height - 220 : 460)
-      contentHeight: shownHeight
+      // (The list's height where its last item lies, after the rows shown:
+      // its own implicit height can fall short of them, a conversation's
+      // rows coming and going; its children's rect counts rows not shown
+      // yet, waiting their turn to be written out.)
+      readonly property real shownHeight: blockList.visible ? turnRoom.y + turnRoom.height : body.implicitHeight
+      // How tall it is: an answer scrolls past `usual`; one to see whole
+      // (an image Google made, a quiz played on screen, choices) grows the
+      // island to it, up to the screen's height. The first answer: as tall
+      // as it is, up to that. A later one (see attached): `usual`, or, to
+      // see whole, its turn's height (its message and answer), between
+      // `usual` and the screen's.
+      readonly property real usual: 460
+      readonly property bool whole: answer.madeImage || answer.playable
+      readonly property real most: Screen.height - 220
+      // The latest turn's height, from its message to the answer's end.
+      readonly property real tail: answer.turnTop >= 0 ? turnRoom.y - answer.turnTop : 0
+      // From its message to the end of its block to see whole.
+      readonly property real from: !answer.inChat ? 0 : Math.max(0, answer.turnTop)
+      readonly property real wholeHeight: answer.grower ? answer.grower.y + answer.grower.height - from + blockList.spacing : 0
+      readonly property bool grows: whole && !!answer.grower
+      readonly property real grown: Math.max(usual, Math.min(most, wholeHeight))
+      readonly property real view: !answer.inChat ? Math.min(shownHeight, grows ? grown : usual)
+        : grows ? grown : usual
+      // Reaching under the whole reply box (see replyBar), with as
+      // much room after the answer, so its end still comes clear of it.
+      readonly property real under: replyBar.visible ? replyBar.Layout.preferredHeight : 0
+      // The reply box grown past a line (more lines, pictures): up into the
+      // answer, the island's height kept.
+      readonly property real boxGrown: replyBar.visible ? replyBar.Layout.preferredHeight - (replyBar.button + 2 * replyBar.pad) : 0
+      Layout.preferredHeight: Math.max(0, view - boxGrown) + under
+      contentHeight: shownHeight + under
       // A mouse drag selects the answer's text rather than moving it (the
       // wheel, a touchpad and touch still scroll).
       acceptedButtons: Qt.NoButton
@@ -978,7 +1201,7 @@ Item {
       boundsBehavior: Flickable.StopAtBounds
       // Along with the sources list opening: its time and curve.
       NumberAnimation {
-        id: revealSources
+        id: revealSourcesGlide
         target: scroller
         property: "contentY"
         duration: sourcesFooter.revealTime
@@ -988,7 +1211,60 @@ Item {
       // Scrolled as Settings' pages are: Qt's own scrolling, latched to the
       // answer (see WheelLatch) so a carousel or a code card passing under
       // the pointer doesn't take the scroll mid-way.
-      WheelLatch { flickable: scroller; parent: scroller; handOffAtEnds: true }
+      WheelLatch { id: answerLatch; flickable: scroller; parent: scroller; handOffAtEnds: true }
+      // Scrolled by hand: the view's the user's (see attached); back at the
+      // end of an answer that follows, it follows again.
+      Connections {
+        target: answerLatch
+        function onWheel() { answer.detach() }
+      }
+      onContentYChanged: if (!answer.attached && !answer.makingTurn && !viewGlide.running && contentY >= maxY - 2 && answer.session) answer.attached = true
+      // (Next moment: its end, maxY, is worked out from them after this.)
+      onContentHeightChanged: Qt.callLater(answer.keepInView)
+      onHeightChanged: Qt.callLater(answer.keepInView)
+      // The view moving by itself (see attached).
+      NumberAnimation { id: viewGlide; target: scroller; property: "contentY"; duration: answer.host.theme.scaled(260); easing.type: Easing.OutCubic }
+      // More below what's shown (scrolled up, or a quiz kept in view with
+      // more after it): an arrow over the answer's foot, down to its end
+      // (see toBottom).
+      Rectangle {
+        id: downArrow
+        parent: scroller
+        // (Not while it follows the answer down: it's on its way there.)
+        readonly property bool shown: answer.google && !answer.waiting && scroller.maxY - scroller.contentY > 24
+          && !(answer.attached && !answer.makingTurn)
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        // (Clear of the reply box, over the answer's foot.)
+        anchors.bottomMargin: 10 + scroller.under
+        z: 30
+        width: 36
+        height: 36
+        radius: 18
+        color: arrowHover.hovered ? answer.host.theme.solid("stronger") : answer.host.theme.solid("raised")
+        Behavior on color { MotionColorAnimation { theme: answer.host.theme } }
+        border.width: 1
+        border.color: answer.host.theme.hairline
+        opacity: shown ? 1 : 0
+        visible: opacity > 0.01
+        Behavior on opacity { id: arrowFade; MotionAnimation { theme: answer.host.theme; pace: towards(arrowFade.targetValue, downArrow.shown ? "standard" : "exit"); curve: "fade" } }
+        scale: (shown ? 1 : 0.8) * (arrowMouse.pressed ? 0.92 : 1)
+        Behavior on scale { id: arrowScale; MotionAnimation { theme: answer.host.theme; pace: towards(arrowScale.targetValue, arrowMouse.pressed ? "press" : "standard") } }
+        Chevron {
+          anchors.centerIn: parent
+          anchors.verticalCenterOffset: 1
+          theme: answer.host.theme
+          angle: 90
+          color: answer.host.theme.text
+          pixelSize: answer.host.theme.px(15)
+        }
+        HoverHandler { id: arrowHover; cursorShape: Qt.PointingHandCursor }
+        MouseArea {
+          id: arrowMouse
+          anchors.fill: parent
+          onClicked: answer.toBottom()
+        }
+      }
       readonly property real maxY: Math.max(0, contentHeight - height)
       // Straight to a place (a new answer).
       function scrollTo(y) { contentY = Math.max(0, Math.min(maxY, y)) }
@@ -1000,6 +1276,7 @@ Item {
       // From the keyboard: gliding there, presses in a row adding up.
       NumberAnimation { id: keyGlide; target: scroller; property: "contentY"; duration: answer.host.theme.scaled(150); easing.type: Easing.OutCubic }
       function glideBy(dy) {
+        answer.detach()
         var from = keyGlide.running ? keyGlide.to : contentY
         keyGlide.stop()
         keyGlide.to = Math.max(0, Math.min(maxY, from + dy))
@@ -1008,10 +1285,7 @@ Item {
       Text {
         id: body
         visible: !blockList.visible
-        x: scroller.inset
-        // Google's answers keep a gutter for the scrollbar (always, so the
-        // text never rewraps when the bar comes and goes).
-        width: scroller.width - scroller.inset - answer.gutter
+        width: scroller.width
         // Plain text, like Siri; strip any Markdown the model slips in, and
         // Codex's web-search citation markers (wrapped in private-use
         // characters, e.g. "citeturn2search1").
@@ -1053,9 +1327,8 @@ Item {
       // +2"), which opens the first of them.
       Column {
         id: blockList
-        visible: answer.google && answer.blocks.length > 0 && !answer.error
-        x: scroller.inset
-        width: scroller.width - scroller.inset - answer.gutter
+        visible: answer.google && (answer.blocks.length > 0 || answer.inChat || answer.blocked || answer.needsSignin) && !answer.error
+        width: scroller.width
         spacing: 12
         // A drag selects the answer's text, from block to block, scrolling
         // on at the edges; a double click, a word; a click, none.
@@ -1072,6 +1345,9 @@ Item {
           dragThreshold: 4
           onActiveChanged: {
             if (!active) return
+            // (Selecting: the view's the user's, no longer kept on the
+            // latest message.)
+            answer.detach()
             answer.clearSelection()
             answer.selFrom = answer.selectionAt(centroid.pressPosition)
             blockList.dragTo(centroid.scenePosition)
@@ -1098,74 +1374,6 @@ Item {
           acceptedButtons: Qt.LeftButton
           onSingleTapped: if (answer.selection !== "") answer.clearSelection()
         }
-        // The question, as the answer's title (scrolls with it): with the
-        // pictures asked about (small, in their own shape; a click shows one
-        // large), held in a soft capsule apart from the answer.
-        Rectangle {
-          id: questionCapsule
-          readonly property real pad: answer.host.theme.px(14)
-          readonly property bool pictured: answer.google && (answer.ask.questionImages || []).length > 0
-          // Google's answers keep their question in it; the AIs', a title.
-          readonly property bool capsule: answer.google
-          visible: answer.question !== "" || pictured
-          width: blockList.width
-          height: questionColumn.implicitHeight + (capsule ? 2 * pad : 8)
-          radius: answer.host.theme.px(14)
-          color: capsule ? answer.host.theme.fill("subtle") : "transparent"
-          Column {
-            id: questionColumn
-            x: questionCapsule.capsule ? questionCapsule.pad : 0
-            y: questionCapsule.capsule ? questionCapsule.pad : 0
-            width: parent.width - 2 * x
-            spacing: answer.host.theme.px(12)
-            Text {
-              visible: answer.question !== ""
-              width: parent.width
-              text: answer.question
-              textFormat: Text.PlainText
-              wrapMode: Text.Wrap
-              color: answer.host.theme.text
-              font.family: answer.host.theme.textFontFamily
-              font.pixelSize: answer.host.theme.size.title1
-              font.weight: Font.DemiBold
-            }
-            Flow {
-              visible: questionCapsule.pictured
-              width: parent.width
-              spacing: answer.host.theme.px(6)
-              Repeater {
-                model: questionCapsule.pictured ? answer.ask.questionImages : []
-                delegate: ClippingRectangle {
-                  id: asked
-                  required property string modelData
-                  readonly property real tall: answer.host.theme.px(56)
-                  readonly property real shape: askedImage.implicitHeight > 0 ? askedImage.implicitWidth / askedImage.implicitHeight : 1
-                  height: tall
-                  width: Math.min(questionColumn.width, Math.round(tall * shape))
-                  radius: answer.host.theme.px(8)
-                  color: answer.host.theme.fill("raised")
-                  Image {
-                    id: askedImage
-                    anchors.fill: parent
-                    source: "file://" + asked.modelData
-                    fillMode: Image.PreserveAspectCrop
-                    sourceSize.height: Math.round(asked.tall * 2)
-                    asynchronous: true
-                  }
-                  MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: answer.expandedImage = asked.modelData
-                  }
-                }
-              }
-            }
-          }
-        }
-        // (A little more room under the capsule.)
-        Item { visible: questionCapsule.capsule; width: 1; height: answer.host.theme.px(4) }
-        PhotoCarousel { id: photoCarousel; answer: answerView }
-        QuickLinks { answer: answerView; width: blockList.width }
         Repeater {
           id: blockRepeater
           model: blockModel
@@ -1176,10 +1384,32 @@ Item {
             // For the answer's selection (see showSelection): its words, if
             // it has some to pick from; or, for code, whole. (Tables, as
             // maps and pictures, are passed over.)
-            readonly property Item textEdit: textHolder.visible ? blockText : null
+            readonly property Item textEdit: textHolder.visible ? blockText : kind === "asked" && askedText.visible ? askedText : null
             readonly property bool wholeCopy: kind === "code"
             function plainCopy() { return modelData.text || "" }
             readonly property var cites: modelData.cites || []
+            // In the turn Google's on (else an earlier one, done: see
+            // AnswerView's pastTurns).
+            readonly property bool live: (modelData.turn || 0) === answer.turnIndex
+            // The latest turn's message: the answer keeps it at the top (see
+            // attached).
+            readonly property bool latestAsked: kind === "asked" && live
+            function claimLatest() {
+              if (latestAsked) answer.latestAsked = block
+              else if (answer.latestAsked === block) answer.latestAsked = null
+            }
+            onLatestAskedChanged: claimLatest()
+            // The latest turn's block to see whole (see AnswerView's grower).
+            readonly property bool grower: live && /^(quiz|generated|making)$/.test(kind)
+            function claimGrower() {
+              if (grower) answer.grower = block
+              else if (answer.grower === block) answer.grower = null
+            }
+            onGrowerChanged: claimGrower()
+            Component.onDestruction: {
+              if (answer.latestAsked === block) answer.latestAsked = null
+              if (answer.grower === block) answer.grower = null
+            }
             width: blockList.width
             spacing: 6
             // Arriving while Google writes: written out in turn, one block
@@ -1195,37 +1425,53 @@ Item {
             readonly property bool written: /^(text|heading|item|quote|math)$/.test(kind)
             readonly property int letters: written ? answer.letterCount(html) : 0
             property real typed: 0
-            readonly property bool typing: typed < letters
+            readonly property bool typing: typed < letters && index >= answer.settledRows
             // Its turn: the blocks before it written out.
             readonly property bool turn: index <= answer.typingAt
-            function passOn() { if (turn && !typing && answer.typingAt === index) answer.typingAt = index + 1 }
+            // (A quiz Google's still making holds what comes after it back
+            // till it's made: Google writes its closing words first.)
+            readonly property bool holding: kind === "quiz" && !!modelData.loading && !(modelData.questions || []).length
+            function passOn() { if (turn && !typing && !holding && answer.typingAt === index) answer.typingAt = index + 1 }
+            onHoldingChanged: Qt.callLater(passOn)
             // (Next moment: passing it on changes what decides its turn.)
             onTypingChanged: Qt.callLater(passOn)
             onTurnChanged: Qt.callLater(passOn)
-            // Whatever comes while searching (as Google writes, its end, a
-            // saved answer) is written out; only a block from before shows
-            // whole.
+            // Whatever comes while searching (as Google writes, its end) is
+            // written out; only a block from before (a conversation opened
+            // whole) shows whole.
             Component.onCompleted: {
               typed = answer.busy ? 0 : letters
               passOn()
+              claimLatest()
+              claimGrower()
             }
             visible: turn
             opacity: turn ? 1 : 0
             Behavior on opacity { enabled: answer.busy || block.typing; MotionAnimation { theme: answer.host.theme; pace: "standard"; curve: "fade" } }
+            function typeOn(seconds) {
+              var behind = block.letters - block.typed
+              var pace = Math.min(600, 120 + behind * 1.2)
+              block.typed = Math.min(block.letters, block.typed + pace * Math.min(seconds, 0.05))
+            }
             FrameAnimation {
               running: block.typing && block.turn && answer.active
-              onTriggered: {
-                var behind = block.letters - block.typed
-                var pace = answer.quickTyping ? Math.min(3000, 600 + behind * 4) : Math.min(600, 120 + behind * 1.2)
-                block.typed = Math.min(block.letters, block.typed + pace * Math.min(frameTime, 0.05))
-              }
+              onTriggered: block.typeOn(frameTime)
+            }
+            // In the background, too, at the same pace (nothing's drawn to
+            // tick it): opened again, it's as far along as if it had stayed
+            // open, and the reply box free as soon.
+            Timer {
+              interval: 50
+              repeat: true
+              running: block.typing && block.turn && !answer.active
+              onTriggered: block.typeOn(0.05)
             }
             readonly property string kind: modelData.kind
             // Text, headings, list items (numbered, nested), quotes and code:
             // one line of text, rich (bold, italics) when it has any.
             Item {
               id: textHolder
-              visible: block.kind !== "table" && block.kind !== "image" && block.kind !== "code" && block.kind !== "products" && block.kind !== "places" && block.kind !== "map" && block.kind !== "generated" && block.kind !== "making" && block.kind !== "quiz" && block.kind !== "choices" && block.kind !== "file"
+              visible: !/^(table|image|code|products|places|map|generated|making|quiz|choices|file|asked|photos|links|sources|notice)$/.test(block.kind)
               width: parent.width
               height: visible ? blockText.implicitHeight : 0
               // A quote's bar.
@@ -1283,6 +1529,177 @@ Item {
                 font.italic: block.kind === "quote"
               }
             }
+            // What was asked (the user's message): on the right, in a
+            // bubble, with the pictures asked about; a later one apart from
+            // the turn before.
+            Item {
+              visible: block.kind === "asked"
+              width: parent.width
+              height: visible ? bubble.height + (block.modelData.turn > 0 ? answer.askedGap : 0) + answer.host.theme.px(4) : 0
+              Rectangle {
+                id: bubble
+                readonly property real pad: answer.host.theme.px(14)
+                // Sent: it opens out of its square corner (a message of the
+                // conversation going on, not one opened whole).
+                transformOrigin: Item.TopRight
+                property real opened: 1
+                scale: 0.6 + 0.4 * opened
+                opacity: opened
+                MotionAnimation { id: bubbleOpen; target: bubble; property: "opened"; to: 1; theme: answer.host.theme; pace: "morph" }
+                Component.onCompleted: {
+                  var turn = block.modelData.turn || 0
+                  if (block.kind === "asked" && block.live && !answer.landing && turn > answer.lastOpened) {
+                    answer.lastOpened = turn
+                    opened = 0
+                    bubbleOpen.start()
+                  }
+                }
+                readonly property var pictures: block.kind === "asked" ? block.modelData.pictures || [] : []
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: answer.host.theme.px(4)
+                width: Math.min(parent.width * 0.78, Math.max(askedText.implicitWidth, pictureRow.implicitWidth) + 2 * pad)
+                height: bubbleColumn.implicitHeight + 2 * answer.host.theme.px(10)
+                // Its corner toward the top right (where it comes from) nearly
+                // square, the others round.
+                radius: answer.host.theme.px(20)
+                topRightRadius: answer.host.theme.px(5)
+                color: answer.host.theme.fill("raised")
+                Column {
+                  id: bubbleColumn
+                  x: bubble.pad
+                  y: answer.host.theme.px(10)
+                  width: bubble.width - 2 * bubble.pad
+                  spacing: answer.host.theme.px(8)
+                  Flow {
+                    id: pictureRow
+                    visible: bubble.pictures.length > 0
+                    width: parent.width
+                    layoutDirection: Qt.RightToLeft
+                    spacing: answer.host.theme.px(6)
+                    Repeater {
+                      // (Right to left: in their own order, read from the
+                      // left.)
+                      model: bubble.pictures.slice().reverse()
+                      delegate: ClippingRectangle {
+                        id: asked
+                        required property string modelData
+                        readonly property real tall: answer.host.theme.px(56)
+                        readonly property real shape: askedImage.implicitHeight > 0 ? askedImage.implicitWidth / askedImage.implicitHeight : 1
+                        height: tall
+                        width: Math.round(tall * shape)
+                        radius: answer.host.theme.px(8)
+                        color: answer.host.theme.fill("strong")
+                        Image {
+                          id: askedImage
+                          anchors.fill: parent
+                          source: "file://" + asked.modelData
+                          fillMode: Image.PreserveAspectCrop
+                          sourceSize.height: Math.round(asked.tall * 2)
+                          asynchronous: true
+                        }
+                        MouseArea {
+                          anchors.fill: parent
+                          cursorShape: Qt.PointingHandCursor
+                          onClicked: answer.openFile(asked.modelData)
+                        }
+                      }
+                    }
+                  }
+                  // (Picked out with the answer's selection, as its words are:
+                  // see blockList's drag.)
+                  TextEdit {
+                    id: askedText
+                    visible: text !== ""
+                    width: parent.width
+                    text: block.kind === "asked" ? block.modelData.text || "" : ""
+                    textFormat: TextEdit.PlainText
+                    wrapMode: TextEdit.Wrap
+                    readOnly: true
+                    selectByMouse: false
+                    activeFocusOnPress: false
+                    persistentSelection: true
+                    selectionColor: answer.host.theme.withAlpha(answer.host.theme.text, 0.28)
+                    selectedTextColor: answer.host.theme.text
+                    color: answer.host.theme.text
+                    font.family: answer.host.theme.textFontFamily
+                    font.pixelSize: answer.host.theme.size.title3
+                    TapHandler {
+                      acceptedButtons: Qt.LeftButton
+                      onSingleTapped: if (answer.selection !== "") answer.clearSelection()
+                      onDoubleTapped: function(point) { answer.selectWordAt(block.index, askedText, point.position.x, point.position.y) }
+                    }
+                    HoverHandler { cursorShape: Qt.IBeamCursor }
+                  }
+                }
+              }
+            }
+            // Google's check, a sign-in, an answer that didn't come: in
+            // Google's place, a bubble on the left (as its loading one),
+            // its button in it.
+            Item {
+              visible: block.kind === "notice"
+              width: parent.width
+              height: visible ? noticeBubble.height : 0
+              Rectangle {
+                id: noticeBubble
+                readonly property real pad: answer.host.theme.px(16)
+                readonly property string action: block.kind === "notice" ? block.modelData.action || "" : ""
+                width: Math.min(parent.width * 0.78, Math.max(noticeText.implicitWidth, noticeAction.visible ? noticeAction.width : 0) + 2 * pad)
+                height: noticeColumn.implicitHeight + 2 * answer.host.theme.px(12)
+                radius: answer.host.theme.px(20)
+                topLeftRadius: answer.host.theme.px(5)
+                color: answer.host.theme.fill("raised")
+                Column {
+                  id: noticeColumn
+                  x: noticeBubble.pad
+                  y: answer.host.theme.px(12)
+                  width: noticeBubble.width - 2 * noticeBubble.pad
+                  spacing: answer.host.theme.px(12)
+                  Text {
+                    id: noticeText
+                    width: parent.width
+                    text: block.kind === "notice" ? block.modelData.text || "" : ""
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: answer.host.theme.text
+                    font.family: answer.host.theme.textFontFamily
+                    font.pixelSize: answer.host.theme.size.body
+                    lineHeight: 1.15
+                  }
+                  PillButton {
+                    id: noticeAction
+                    theme: answer.host.theme
+                    visible: noticeBubble.action !== "" && block.live
+                    strong: true
+                    label: noticeBubble.action === "verify" ? (verifier.running ? "Verifying…" : "Verify")
+                      : answer.ask.accountBusy ? "Signing in…" : "Sign in to Google"
+                    enabled: !verifier.running && !answer.ask.accountBusy
+                    onClicked: noticeBubble.action === "verify" ? answer.verify() : answer.ask.signIn()
+                  }
+                }
+              }
+            }
+            PhotoCarousel {
+              answer: answerView
+              images: block.kind === "photos" ? block.modelData.photos || [] : []
+            }
+            QuickLinks {
+              answer: answerView
+              width: parent.width
+              links: block.kind === "links" ? block.modelData.links || [] : []
+            }
+            // A turn done: its sources close it.
+            SourcesFooter {
+              id: turnSources
+              answer: answerView
+              visible: block.kind === "sources"
+              width: parent.width
+              live: false
+              sources: block.kind === "sources" ? block.modelData.sources || [] : []
+              blocks: block.kind === "sources" ? block.modelData.blocks || [] : []
+              onOpened: answer.revealSources(turnSources)
+            }
             CodeCard { answer: answerView; block: parent; width: parent.width }
             TableCard { answer: answerView; block: parent; width: parent.width }
             PlaceCards { answer: answerView; block: parent; width: parent.width }
@@ -1295,7 +1712,7 @@ Item {
             // A file Google's making (or the island fetching, for its
             // preview): a pill where its card will be.
             GeneratingPill {
-              visible: block.kind === "file" && !block.modelData.path && !block.modelData.tooLarge && answer.busy
+              visible: block.kind === "file" && !block.modelData.path && !block.modelData.tooLarge && answer.busy && block.live
               height: visible ? implicitHeight : 0
               answer: answerView
               text: "Generating file…"
@@ -1365,6 +1782,31 @@ Item {
             }
           }
         }
+        // A later answer on its way: the dots under its question, in a
+        // bubble of Google's, on the left (its corner toward the top left
+        // nearly square, as the user's toward the top right); gone as the
+        // answer comes.
+        Item {
+          visible: answer.thinking && answer.inChat
+          width: blockList.width
+          height: visible ? loadingBubble.height : 0
+          Rectangle {
+            id: loadingBubble
+            // It opens out of its square corner as it shows.
+            transformOrigin: Item.TopLeft
+            property real opened: 1
+            scale: 0.6 + 0.4 * opened
+            opacity: opened
+            MotionAnimation { id: loadingOpen; target: loadingBubble; property: "opened"; to: 1; theme: answer.host.theme; pace: "morph" }
+            onVisibleChanged: if (visible) { opened = 0; loadingOpen.start() }
+            width: answer.host.theme.px(66)
+            height: answer.host.theme.px(40)
+            radius: answer.host.theme.px(20)
+            topLeftRadius: answer.host.theme.px(5)
+            color: answer.host.theme.fill("raised")
+            ThinkingDots { anchors.centerIn: parent; running: loadingBubble.visible && answer.active }
+          }
+        }
         // Google still at it with the words all written (no mark it's done
         // for a moment): a quiz on its way. Its pill, where it'll be.
         GeneratingPill {
@@ -1378,62 +1820,170 @@ Item {
           id: sourcesFooter
           answer: answerView
           width: blockList.width
-          // Opened, the list comes into view: down to its end, but never
-          // past the footer's top reaching the answer's (a long list then
-          // scrolls on from there, its "sources" button still in view).
-          onOpened: Qt.callLater(function() {
-            // (Where the list will end, open: it grows meanwhile.)
-            var top = sourcesFooter.mapToItem(scroller.contentItem, 0, 0).y
-            var end = scroller.contentHeight - sourcesFooter.height + sourcesFooter.openHeight - scroller.height
-            revealSources.glideTo(Math.max(scroller.contentY, Math.min(end, top)))
-          })
+          sources: answer.sources
+          blocks: answer.blocks
+          onOpened: answer.revealSources(sourcesFooter)
+        }
+        // A later turn's room: its message can sit at the top of the view,
+        // however short its answer still is (less, as the answer grows).
+        // (Always there, the list's end: none for the first turn. A pixel at
+        // least: a column leaves an item with no height where it was.)
+        Item {
+          id: turnRoom
+          width: 1
+          height: Math.max(1, answer.inChat ? scroller.view - scroller.tail : 0)
         }
       }
     }
 
-    // Google: the search in the browser (or, for a sign-in or Google's
-    // check, its button), on the right.
-    RowLayout {
-      // Not under an image Google made (it has its own download), a quiz, nor
-      // a short note; a sign-in or Google's check keep their button here.
-      // As soon as the whole answer's in (its writing out may still be going).
-      visible: answer.google && !answer.busy && answer.searchUrl !== "" && !answer.madeImage && !answer.madeFile
-        && !answer.playable
-        && (!answer.brief || answer.needsSignin || answer.blocked)
+    // Google: the reply box, to go on with the conversation: a capsule with
+    // Send on its right, in it; a message past a line takes the
+    // box's width, the buttons going under it, and grows it (up into the
+    // answer) to `maxLines`, then scrolls in it. Enter sends (Shift+Enter, a
+    // new line); it waits while an answer comes in, and is written out.
+    Rectangle {
+      id: replyBar
+      // (Kept, off, while Google's check or a sign-in is asked for: see the
+      // "notice" row.)
+      visible: answer.google && !answer.waiting && !answer.error
+      readonly property bool held: answer.blocked || answer.needsSignin
+      // Not while an answer comes in, nor while it's still being written
+      // out.
+      readonly property bool waitsForAnswer: answer.busy || !answer.written
+      readonly property bool sendable: replyField.text.trim() !== "" && !waitsForAnswer && !held
+      readonly property real pad: 8
+      readonly property real button: 34
+      readonly property int maxLines: 6
+      // On one line while it fits between the buttons (measured whole, so
+      // the two shapes never trade places back and forth).
+      readonly property real narrow: width - 18 - pad - button - 8
+      readonly property bool tall: replyField.text.indexOf("\n") >= 0 || oneLine.advanceWidth > narrow - 4
+      readonly property real textHeight: Math.min(replyField.contentHeight, maxLines * fieldFont.lineSpacing)
       Layout.fillWidth: true
-      Item { Layout.fillWidth: true }
+      // Over the answer's foot: the answer goes on under it, out of sight
+      // at its middle (see the scroller's `under`), as a chat's box.
+      // (The column's own spacing undone too: the answer goes on under the
+      // whole box.)
+      Layout.topMargin: -scroller.under - layout.spacing
+      z: 5
+      Layout.preferredHeight: tall ? 14 + textHeight + 6 + button + pad : button + 2 * pad
+      Behavior on Layout.preferredHeight { MotionAnimation { theme: answer.host.theme; pace: "morph"; curve: "morph" } }
+      radius: tall ? 22 : (button + 2 * pad) / 2
+      Behavior on radius { MotionAnimation { theme: answer.host.theme; pace: "morph" } }
+      // (Opaque: the answer passes under it.)
+      color: answer.host.theme.solid(replyField.activeFocus ? "raised" : "subtle")
+      Behavior on color { MotionColorAnimation { theme: answer.host.theme } }
+      border.width: 1
+      border.color: replyField.activeFocus ? answer.host.theme.fill("stronger") : "transparent"
+      FontMetrics { id: fieldFont; font: replyField.font }
+      TextMetrics { id: oneLine; font: replyField.font; text: replyField.text }
+      // Behind its lower half, the island's own black: the answer under it
+      // shows round its top corners only, never out under its bottom ones.
       Rectangle {
-        scale: openMouse.pressed ? 0.95 : 1
-        Behavior on scale { MotionAnimation { theme: answer.host.theme; pace: openMouse.pressed ? "press" : "standard" } }
-        implicitWidth: openLabel.implicitWidth + 28
-        implicitHeight: 30
-        radius: 15
-        color: answer.host.theme.fill(openMouse.containsMouse ? "stronger" : "strong")
-        Text {
-          id: openLabel
-          anchors.centerIn: parent
-          // "Google" in its logo's colours, letter by letter (as text: at the
-          // label's own font and size, whatever the user's).
-          readonly property string google: ["#4285f4", "#ea4335", "#fbbc05", "#4285f4", "#34a853", "#ea4335"]
-            .map(function(c, i) { return '<span style="color:' + c + '">' + "Google"[i] + "</span>" }).join("")
-          text: answer.blocked ? (verifier.running ? "Verifying…" : "Verify")
-            : answer.needsSignin ? (answer.ask.accountBusy ? "Signing in…" : "Sign in to " + google) : "Open in " + google
-          textFormat: Text.RichText
-          color: answer.host.theme.text
-          font.family: answer.host.theme.textFontFamily
-          font.pixelSize: answer.host.theme.size.callout
-          font.weight: Font.Medium
+        z: -1
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: parent.height / 2
+        color: answer.host.theme.background
+      }
+      // A click on the box (not its buttons): into the text.
+      MouseArea {
+        anchors.fill: parent
+        cursorShape: Qt.IBeamCursor
+        onClicked: replyField.forceActiveFocus()
+      }
+      // The text: between the buttons on one line; past it, the box's width
+      // over them, scrolling once it's `maxLines` tall.
+      Flickable {
+        id: fieldView
+        x: 18
+        y: replyBar.tall ? 14 : (replyBar.height - height) / 2
+        width: replyBar.tall ? replyBar.width - 18 - 8 : replyBar.narrow
+        height: replyBar.tall ? replyBar.textHeight : fieldFont.lineSpacing
+        Behavior on x { MotionAnimation { theme: answer.host.theme; pace: "morph" } }
+        Behavior on y { MotionAnimation { theme: answer.host.theme; pace: "morph" } }
+        contentWidth: width
+        contentHeight: replyField.contentHeight
+        clip: true
+        interactive: contentHeight > height
+        boundsBehavior: Flickable.StopAtBounds
+        // The caret kept in view as it moves.
+        function show(r) {
+          if (r.y < contentY) contentY = r.y
+          else if (r.y + r.height > contentY + height) contentY = r.y + r.height - height
         }
+        OverlayScrollbar { flickable: fieldView; parent: fieldView; theme: answer.host.theme; restThickness: 3; engagedThickness: 5; restAlpha: 0.22 }
+        TextEdit {
+          id: replyField
+          // (Past a line, clear of the scrollbar's lane on the right.)
+          width: fieldView.width - (replyBar.tall ? 14 : 0)
+          wrapMode: TextEdit.Wrap
+          textFormat: TextEdit.PlainText
+          color: answer.host.theme.text
+          selectionColor: answer.host.theme.withAlpha(answer.host.theme.text, 0.28)
+          selectedTextColor: answer.host.theme.text
+          selectByMouse: true
+          // (As large as the messages.)
+          font.family: answer.host.theme.textFontFamily
+          font.pixelSize: answer.host.theme.size.title3
+          onCursorRectangleChanged: fieldView.show(cursorRectangle)
+          // Enter sends; Shift+Enter, a new line.
+          Keys.onReturnPressed: function(event) {
+            if (event.modifiers & Qt.ShiftModifier) { event.accepted = false; return }
+            answer.sendReply()
+          }
+          Keys.onEnterPressed: answer.sendReply()
+          Text {
+            visible: replyField.text === ""
+            text: replyBar.held ? (answer.blocked ? "Verify to keep going" : "Sign in to keep going")
+              : replyBar.waitsForAnswer ? "Google is answering…" : "Reply to Google"
+            color: answer.host.theme.placeholder
+            font: replyField.font
+          }
+        }
+      }
+      // Send, bottom right.
+      Rectangle {
+        anchors.right: parent.right
+        anchors.rightMargin: replyBar.pad
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: replyBar.pad
+        width: replyBar.button
+        height: replyBar.button
+        radius: width / 2
+        color: replyBar.sendable ? answer.host.theme.text : answer.host.theme.fill("strong")
+        Behavior on color { MotionColorAnimation { theme: answer.host.theme } }
+        scale: sendMouse.pressed && replyBar.sendable ? 0.92 : 1
+        Behavior on scale { id: sendScale; MotionAnimation { theme: answer.host.theme; pace: towards(sendScale.targetValue, sendMouse.pressed ? "press" : "standard") } }
+        Text {
+          anchors.centerIn: parent
+          text: "󰁝"
+          color: replyBar.sendable ? answer.host.theme.background : answer.host.theme.secondary
+          font.family: answer.host.theme.fontFamily
+          font.pixelSize: answer.host.theme.px(18)
+        }
+        Tooltip { theme: answer.host.theme; alignEnd: true; text: "Send" }
         MouseArea {
-          id: openMouse
+          id: sendMouse
           anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: answer.blocked ? answer.verify()
-            : answer.needsSignin ? answer.ask.signIn() : answer.openUrl(answer.searchUrl)
+          cursorShape: replyBar.sendable ? Qt.PointingHandCursor : Qt.ArrowCursor
+          onClicked: answer.sendReply()
         }
       }
     }
+  }
+
+  // The answer's scrollbar's lane, in the island's margin right of the
+  // answer, as tall as what shows of it (down to the reply box's middle).
+  Item {
+    id: scrollLane
+    x: layout.x + scroller.x + scroller.width + 8
+    y: layout.y + scroller.y
+    width: 10
+    height: Math.max(0, scroller.height - scroller.under)
+    visible: scroller.visible
+    opacity: scroller.opacity
   }
 
   // Over a selection, once the drag settles: Copy it, or Search it anew.
@@ -1535,8 +2085,7 @@ Item {
     }
   }
 
-  // A file Google made, previewed over everything on the screen (see
-  // google/FileViewer).
+  // A file previewed over everything on the screen (see google/FileViewer).
   LazyLoader {
     active: answer.previewedFile !== null
     FileViewer {

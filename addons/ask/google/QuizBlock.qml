@@ -42,7 +42,9 @@ Column {
   // the screen's height is it brought into view.
   // (A block can become the quiz as the answer streams in: it's this one
   // whenever it is.)
-  readonly property bool isQuiz: block.kind === "quiz"
+  // (A quiz in an earlier turn of the conversation is played as it is, in
+  // place: the island no longer grows to it, nor can it make another.)
+  readonly property bool isQuiz: block.kind === "quiz" && block.live
   onIsQuizChanged: if (isQuiz) answer.quizItem = quiz
   Component.onCompleted: {
     if (isQuiz) answer.quizItem = quiz
@@ -489,7 +491,7 @@ Column {
       anchors.right: parent.right
       spacing: 8
       QuizButton { label: "Try again"; onClicked: quiz.restart() }
-      QuizButton { label: "New quiz"; strong: true; onClicked: quiz.answer.anotherQuiz() }
+      QuizButton { label: "New quiz"; strong: true; visible: quiz.block.live; onClicked: quiz.answer.anotherQuiz() }
     }
   }
 
@@ -572,6 +574,7 @@ Column {
         QuizButton {
           label: "New quiz"
           strong: true
+          visible: quiz.block.live
           onClicked: quiz.answer.anotherQuiz()
         }
       }

@@ -20,7 +20,7 @@ Rectangle {
   readonly property bool tooLarge: !!file.tooLarge
   // Still being made or fetched: the answer shows "Generating file…" in its
   // place (see AnswerView).
-  readonly property bool making: !kept && !tooLarge && answer.busy
+  readonly property bool making: !kept && !tooLarge && answer.busy && block.live
   visible: block.kind === "file" && !making
   width: parent.width
   height: visible ? 68 : 0
@@ -83,7 +83,7 @@ Rectangle {
       anchors.verticalCenter: parent.verticalCenter
       visible: card.kept && !!card.preview
       label: "Preview"
-      onClicked: card.answer.previewedFile = card.file
+      onClicked: card.answer.openFile(card.file)
     }
     FileDownloadButton {
       answer: card.answer

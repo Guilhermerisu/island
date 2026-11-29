@@ -976,7 +976,9 @@ Item {
             widthSpring.target = targetWidth
           }
           onTargetHeightChanged: {
-            heightSpring.bounce = targetHeight > heightSpring.value && !root.switchingSurface ? root.theme.morphBounce : shrugs ? root.theme.shrugBounce : 0
+            // (A calm view, open, changing its own height: a lighter swing.)
+            var calm = activeSurface && activeSurface.calm && root.surfaceOpen && heightSpring.value > 120
+            heightSpring.bounce = targetHeight > heightSpring.value && !root.switchingSurface ? (calm ? root.theme.morphBounce / 4 : root.theme.morphBounce) : shrugs ? root.theme.shrugBounce : 0
             if (targetHeight > heightSpring.value) { if (!heightLag.running) heightLag.start(); return }
             heightLag.stop()
             heightSpring.target = targetHeight

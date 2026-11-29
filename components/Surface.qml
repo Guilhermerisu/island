@@ -16,6 +16,9 @@ Item {
   required property string viewName
   // Island width while open; 0 sizes it to the view's implicit width.
   property int fixedWidth: 0
+  // Its height's own changes, while it's open (a box growing in it): the
+  // island follows without swinging past (see Island's heightSpring).
+  property bool calm: false
   // Space between the island's edge and the view, on every side.
   property int padding: 16
   property int maxHeight: 100000

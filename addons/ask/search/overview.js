@@ -23,19 +23,47 @@
 //   sources: [{ site, title, snippet, href, link, icon }],
 //   links: [{ title, site, url, snippet, href, icon }]   (quick web results)
 //   images: [src]                                         (the photo carousel)
+//   asked: what was asked for it (its message, just before it)
+//   threads: [{ id, title, current }]    (the conversations Google keeps)
+//   turns: how many answers the conversation holds
 // }
 (() => {
+  // The conversation's answers so far, one "aimc" box each (a reply, a quiz's
+  // "another", choices answered each add one). Read: the latest, or (see
+  // overview.py's read_thread) the one `islandTurn` names.
+  const boxes = [...document.querySelectorAll('[data-subtree~="aimc"]')];
+  const turns = boxes.length;
+  const picked = typeof islandTurn === "number" && boxes[islandTurn] ? boxes[islandTurn] : boxes[turns - 1];
   // Google adds an answer's feedback buttons only once it's written (the
-  // latest answer's: those after it, a conversation holding earlier ones).
-  const answered = () => {
-    const latest = [...document.querySelectorAll('[data-subtree~="aimc"]')].pop();
-    return [...document.querySelectorAll("[aria-label]")].some(e => /^(Boa resposta|Resposta ruim|Good response|Bad response|Buena respuesta|Mala respuesta)$/i.test(e.getAttribute("aria-label").trim())
-      && (!latest || latest.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING));
+  // answer's: those after it, a conversation holding earlier ones).
+  const answered = () => [...document.querySelectorAll("[aria-label]")].some(e => /^(Boa resposta|Resposta ruim|Good response|Bad response|Buena respuesta|Mala respuesta)$/i.test(e.getAttribute("aria-label").trim())
+      && (!picked || picked.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING));
+  // The conversations Google keeps for the account (its side bar's, in the
+  // page even while it's shut: the latest ten), the one open marked; each
+  // named by Google ("Water a Day, 1 of 300": its place in the list goes).
+  const threads = [...document.querySelectorAll("[data-thread-id]")].map(b => ({
+    id: b.getAttribute("data-thread-id"),
+    title: (b.getAttribute("aria-label") || b.textContent || "").trim().replace(/,\s*\d+\s+\S+\s+\d+$/, ""),
+    current: b.getAttribute("aria-current") === "true",
+  })).filter(t => t.id && t.title);
+  // What was asked for an answer, in its message just before it (after the
+  // answer before): the end its buttons' labels share ("Copy <it>", "Edit
+  // <it>": any language).
+  const askedFor = box => {
+    const before = boxes[boxes.indexOf(box) - 1];
+    const labels = [...document.querySelectorAll("button[aria-label]")]
+      .filter(b => (box.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_PRECEDING) && !boxes.some(x => x.contains(b))
+        && (!before || before.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING))
+      .map(b => b.getAttribute("aria-label"));
+    for (let a = labels.length - 1; a > 0; a--) for (let b = a - 1; b >= 0; b--) {
+      if (labels[a] === labels[b]) continue;
+      let k = 0;
+      while (k < labels[a].length && k < labels[b].length && labels[a][labels[a].length - 1 - k] === labels[b][labels[b].length - 1 - k]) k++;
+      const shared = labels[a].slice(labels[a].length - k), cut = shared.indexOf(" ");
+      if (cut >= 0 && cut < shared.length - 1 && labels[a].length - k <= 12 && labels[b].length - k <= 12) return shared.slice(cut + 1).trim();
+    }
+    return "";
   };
-  // Nothing read: none to read, or (Google did answer: its buttons are
-  // there) the page has changed in a way this no longer reads.
-  // The conversation's answers so far (a quiz's "another" adds one).
-  const turns = document.querySelectorAll('[data-subtree~="aimc"]').length;
   // Google's note that it's taking longer over this one ("Thinking a bit
   // more"), set in the answer's box while it's still empty, in the page's
   // data (a browser shows it; offscreen it stays data): its last one.
@@ -50,7 +78,7 @@
     }
     return note;
   };
-  const none = () => JSON.stringify({ state: answered() ? "unreadable" : "none", turns, thinking: thinking(), loaded: document.readyState === "complete" });
+  const none = () => JSON.stringify({ state: answered() ? "unreadable" : "none", turns, threads, thinking: thinking(), loaded: document.readyState === "complete" });
 
   // --- Helpers ---------------------------------------------------------------
   const abs = h => { try { return h ? new URL(h, location.href).href : "" } catch (e) { return "" } };
@@ -65,8 +93,8 @@
   const REVIEWS = /^\([\d.,]+\s?(mil|mi|[KkMm])?\)$/i;
 
   // --- The answer's box ------------------------------------------------------
-  // The answer (the last "aimc" box), widened to take in its source cards.
-  const answerRoot = [...document.querySelectorAll('[data-subtree~="aimc"]')].pop();
+  // The answer (its "aimc" box), widened to take in its source cards.
+  const answerRoot = picked;
   if (!answerRoot || answerRoot.innerText.trim().length <= 40) return none();
   // Google asking to sign in for this (making images needs an account): its
   // own words, for the island to show with a sign-in button.
@@ -441,11 +469,13 @@
   // theirs, each option's own line beside it (why it's right or wrong), its
   // hint by the button that opens it. Which option is right comes from the
   // key ("1. B) …"), in any language.
-  // (The latest answer's only: a conversation holds earlier ones, "another
-  // quiz" after a quiz.)
+  // (This answer's only: a conversation holds others, "another quiz" after
+  // a quiz; never past the next answer.)
+  const nextBox = boxes[boxes.indexOf(answerRoot) + 1];
   const quizRoots = new Set([...panel.querySelectorAll("[data-answer-key-container]")]
     .map(key => key.closest("[data-skip-canvas-highlight]") || key.parentElement.parentElement)
-    .filter(root => answerRoot.contains(root) || root.contains(answerRoot) || (answerRoot.compareDocumentPosition(root) & Node.DOCUMENT_POSITION_FOLLOWING)));
+    .filter(root => answerRoot.contains(root) || root.contains(answerRoot) || ((answerRoot.compareDocumentPosition(root) & Node.DOCUMENT_POSITION_FOLLOWING)
+      && !(nextBox && (nextBox.contains(root) || nextBox.compareDocumentPosition(root) & Node.DOCUMENT_POSITION_FOLLOWING)))));
   const readQuiz = root => {
     const leafText = e => e ? e.textContent.replace(/\s+/g, " ").trim() : "";
     const keyText = leafText(root.querySelector("[data-answer-key-container]"));
@@ -733,40 +763,8 @@
   // they're tidied, back at the end after.)
   const folded = blocks.filter(b => b.kind === "code" && b.folded);
   for (let k = blocks.length - 1; k >= 0; k--) if (blocks[k].kind === "code" && blocks[k].folded) blocks.splice(k, 1);
-  const untrimmed = blocks.slice();
-  // This isn't a chat: Google's invitation to keep chatting goes. It's the
-  // trailing run of text and list items with no sources, from its first
-  // paragraph ending in ":" or "?" ("Would you like to know more about: …"
-  // and its suggestions); then any closing offer to go on ("If you tell me
-  // where you're leaving from, I can…").
-  let tail = blocks.length;
-  while (tail > 0 && !(blocks[tail - 1].cites || []).length && /^(text|item)$/.test(blocks[tail - 1].kind)) tail--;
-  const invite = blocks.findIndex((b, k) => k >= tail && isText(b) && /[:?]\s*$/.test(b.text));
-  if (invite >= 0) blocks.length = invite;
-  // An image Google made (or is making) ends the answer: what follows it
-  // (questions about the style, the scene to try next) goes.
-  const made = blocks.map(b => b.kind === "generated" || b.kind === "making").lastIndexOf(true);
-  if (made >= 0) blocks.length = made + 1;
-  // Google's questions to go on with, at the end: a heading asking ("Which
-  // style do you prefer?") over a few short choices (plain lines, no list,
-  // no sources); one or several, all go.
-  const asks = b => b && b.kind === "heading" && /\?\s*$/.test(b.text);
-  let askFrom = blocks.length;
-  for (let k = blocks.length - 1; k >= 0; k--) {
-    const b = blocks[k];
-    if (asks(b)) { askFrom = k; continue; }
-    if (b.kind === "text" && !(b.cites || []).length && b.text.length < 60) continue;
-    break;
-  }
-  if (askFrom < blocks.length) blocks.length = askFrom;
-  const OFFER = /\b(posso|poderia|quer que eu|me (diga|informe|conte|fale|avise)|se quiser|se (você|voce) (me )?(disser|informar|contar|quiser)|gostaria que eu|i can|i could|let me know|tell me|would you like|if you'?d like|if you (tell|let) me|puedo|podr[ií]a|d[ií]me|si me (dices|indicas)|quieres que|si quieres|av[ií]same)\b/i;
-  while (isText(blocks[blocks.length - 1]) && !(blocks[blocks.length - 1].cites || []).length && OFFER.test(blocks[blocks.length - 1].text)) blocks.pop();
-  // Unless that's all Google said: no answer before it (a line or two, no
-  // sources, nothing but text), it's asking what it needs to answer ("tell
-  // me which subject: …"), and that stays whole.
-  const substantive = blocks.some(b => !/^(text|heading|item|quote)$/.test(b.kind) || (b.cites || []).length)
-    || blocks.reduce((n, b) => n + (b.text || "").length, 0) >= 300;
-  if (!substantive) blocks.splice(0, blocks.length, ...untrimmed);
+  // (Google's invitations to go on, its offers and questions at the end,
+  // stay: the island answers them, in the same conversation.)
   blocks.push(...folded);
 
   const answer = blocks.filter(b => !/^(text|heading|item|quote|math)$/.test(b.kind) || b.kind === "math" || (b.text.length > 1 && !/^\+\d+$/.test(b.text)));
@@ -797,6 +795,8 @@
     generating: making || !!makingLine ? (makingLine ? makingLine.textContent.trim() : "…") : "",
     state: answer.length ? "ok" : answerDone ? "unreadable" : "none",
     turns,
+    asked: askedFor(answerRoot),
+    threads,
     loaded: document.readyState === "complete",
     // Google adds the answer's feedback buttons only once it's written.
     done: answerDone,

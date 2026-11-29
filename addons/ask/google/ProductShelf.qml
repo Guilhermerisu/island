@@ -139,7 +139,7 @@ Item {
       width: 28
       height: 28
       radius: 14
-      x: modelData < 0 ? -width / 2 : shelf.width - width / 2
+      x: modelData < 0 ? 8 : shelf.width - width - 8
       y: Math.round(shelf.height / 2 - height / 2)
       color: shelfArrowMouse.containsMouse ? answer.host.theme.solid("stronger") : answer.host.theme.solid("raised")
       Behavior on color { MotionColorAnimation { theme: answer.host.theme } }

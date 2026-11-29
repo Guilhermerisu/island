@@ -6,17 +6,18 @@ import "../../../components"
 // Quick web results (for a name: a brand, a site): two cards across the
 // width, each with its site, title and a line of description.
 ListView {
-  // The answer (see AnswerView).
+  // The answer (see AnswerView), and its turn's quick results.
   required property var answer
+  property var links: []
   id: linkCards
-  visible: answer.links.length > 0
+  visible: links.length > 0
   width: parent.width
   height: 72
   orientation: ListView.Horizontal
   spacing: 8
   clip: true
   // Google gives two; never more than two, side by side across the width.
-  model: answer.links.slice(0, 2)
+  model: links.slice(0, 2)
   interactive: false
   delegate: Rectangle {
     id: card

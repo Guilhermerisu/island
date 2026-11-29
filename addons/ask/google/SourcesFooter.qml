@@ -3,27 +3,34 @@ import QtQuick.Effects
 import Quickshell.Widgets
 import "../../../components"
 
-// The answer's close: a hairline, then its sources at a glance (their icons
-// stacked, and how many), which list them when clicked (see `opened`), and
-// where the answer comes from.
+// The answer's close: its sources at a glance (their icons stacked, and how
+// many), which list them when clicked (see `opened`).
 Item {
-  // The answer (see AnswerView).
+  // The answer (see AnswerView), and the turn it closes: its source
+  // cards and blocks; `live`, the turn Google's on (else one before it, in
+  // the conversation: done).
   required property var answer
+  property var sources: []
+  property var blocks: []
+  property bool live: true
+  // Its list open (closed for each new answer).
+  property bool open: false
   // The list was opened: the answer scrolls to it.
   signal opened()
   id: sourcesFooter
   // Only under an answer, not a notice (see AnswerView's notice).
   // Under a finished answer (not a notice, nor one Google still writes);
   // under a quiz from the moment it's known (it's played as it comes).
-  visible: !answer.notice && ((!answer.streaming && answer.written) || (!!answer.quizItem && answer.quizItem.visible))
+  visible: sites.length > 0 && (!live || (!answer.notice && answer.blocks.length > 0
+    && ((!answer.streaming && answer.written) || (!!answer.quizItem && answer.quizItem.visible))))
   // Sources: the answer's source cards, else the sites it cites.
   readonly property var sites: {
     var seen = {}, out = []
-    answer.sources.forEach(function(s) {
+    sources.forEach(function(s) {
       var k = s.site || s.title
       if (k && !seen[k]) { seen[k] = 1; out.push({ name: k, title: s.title || "", icon: s.icon || "", url: s.link || s.href || "" }) }
     })
-    if (!out.length) answer.blocks.forEach(function(b) {
+    if (!out.length) blocks.forEach(function(b) {
       (b.cites || []).forEach(function(c) {
         var k = String(c.name || "").split(" \u00b7 ")[0]
         if (k && !seen[k]) { seen[k] = 1; out.push({ name: k, title: "", icon: c.icon || "", url: c.href || "" }) }
@@ -34,47 +41,22 @@ Item {
   readonly property var icons: sites.filter(function(s) { return s.icon }).slice(0, 4)
   readonly property bool lit: footerHover.hovered || footerMouse.containsMouse
   // Clicked open: the sources listed under it.
-  readonly property bool expanded: answer.sourcesOpen
+  readonly property bool expanded: open
   width: parent.width
   // The list opens and closes alike, slowly and evenly (easing in and out,
   // at the island's motion speed; see revealTime), the answer above moving
   // with it, its rows fading with it.
   readonly property real listHeight: 8 + sourceList.implicitHeight
-  readonly property real openHeight: 1 + 14 + 30 + listHeight
+  readonly property real openHeight: 4 + 30 + listHeight
   readonly property int revealTime: answer.host.theme.scaled(380)
   property real reveal: expanded ? listHeight : 0
   Behavior on reveal { NumberAnimation { duration: sourcesFooter.revealTime; easing.type: Easing.InOutCubic } }
-  height: visible ? 1 + 14 + 30 + reveal : 0
+  height: visible ? 4 + 30 + reveal : 0
   clip: reveal > 0
   Rectangle {
-    width: parent.width
-    height: 1
-    color: answer.host.theme.hairline
-  }
-  // Where the answer comes from, on the right.
-  Row {
-    anchors.right: parent.right
-    y: 15
-    height: 30
-    spacing: 6
-    Text {
-      anchors.verticalCenter: parent.verticalCenter
-      text: "\u2726"
-      color: answer.host.theme.secondary
-      font.pixelSize: answer.host.theme.size.callout
-    }
-    Text {
-      anchors.verticalCenter: parent.verticalCenter
-      text: "Google AI Overview"
-      color: answer.host.theme.secondary
-      font.family: answer.host.theme.textFontFamily
-      font.pixelSize: answer.host.theme.size.callout
-      font.weight: Font.Medium
-    }
-  }
-  Rectangle {
+    id: sourcesChip
     visible: sourcesFooter.sites.length > 0
-    y: 15
+    y: 4
     width: footerRow.implicitWidth + 20
     height: 30
     radius: 15
@@ -140,8 +122,8 @@ Item {
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
       onClicked: {
-        answer.sourcesOpen = !answer.sourcesOpen
-        if (answer.sourcesOpen) sourcesFooter.opened()
+        sourcesFooter.open = !sourcesFooter.open
+        if (sourcesFooter.open) sourcesFooter.opened()
       }
     }
   }
@@ -151,7 +133,7 @@ Item {
     id: sourceList
     visible: sourcesFooter.reveal > 0
     opacity: sourcesFooter.listHeight > 0 ? sourcesFooter.reveal / sourcesFooter.listHeight : 0
-    y: 15 + 30 + 8
+    y: 4 + 30 + 8
     width: parent.width
     spacing: 2
     Repeater {

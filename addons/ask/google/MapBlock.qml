@@ -29,7 +29,7 @@ Column {
       answer: mapBlock.answer
       anchors.fill: parent
       // Held in place while the answer's written, picture or not yet.
-      file: block.kind !== "map" ? "" : block.modelData.src || (answer.streaming ? "pending" : "")
+      file: block.kind !== "map" ? "" : block.modelData.src || (answer.streaming && block.live ? "pending" : "")
     }
     // Lit under the pointer, and the corner's "open" mark.
     Rectangle {

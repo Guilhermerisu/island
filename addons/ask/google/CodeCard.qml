@@ -96,7 +96,7 @@ Item {
       }
       Text {
         width: parent.width
-        text: block.modelData.rich ? answer.readableColours(block.modelData.rich) : block.modelData.text
+        text: block.modelData.rich ? answer.readableColours(block.modelData.rich) : block.modelData.text || ""
         textFormat: block.modelData.rich ? Text.RichText : Text.PlainText
         wrapMode: Text.WrapAnywhere
         color: answer.host.theme.text

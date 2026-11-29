@@ -6,15 +6,16 @@ import "../../../components"
 // The answer's photo carousel: three photos and a bit of the next, moved by
 // arrows on its edges; its corners rounded, and as wide as its photos.
 Item {
-  // The answer (see AnswerView).
+  // The answer (see AnswerView), and its turn's photos (files, or
+  // "pending" while they come).
   required property var answer
-  function reset() { carousel.contentX = 0 }
+  property var images: []
   id: carouselBox
-  visible: answer.images.length > 0
+  visible: images.length > 0
   // As wide as its photos (up to the column), so its rounded end is
   // the last photo's, however few there are.
   readonly property real tileWidth: (parent.width - 3 * 4) / 3.3
-  width: Math.min(parent.width, answer.images.length * (tileWidth + 4) - 4)
+  width: Math.min(parent.width, images.length * (tileWidth + 4) - 4)
   height: Math.round(tileWidth * 0.75)
 // The rounded shape the whole carousel is cut to.
 Rectangle {
@@ -41,7 +42,7 @@ ListView {
   clip: true
   // Moved by its arrows only.
   interactive: false
-  model: answer.images
+  model: carouselBox.images
   delegate: Item {
     id: tile
     required property string modelData
@@ -80,8 +81,9 @@ ListView {
       width: 28
       height: 28
       radius: 14
-      // On the carousel's edge, as Google's: half over the last picture.
-      x: modelData < 0 ? -width / 2 : carouselBox.width - width / 2
+      // Inside the carousel's ends, over its pictures (the answer's column
+      // is as wide as the reply box: nothing past it).
+      x: modelData < 0 ? 8 : carouselBox.width - width - 8
       anchors.verticalCenter: parent.verticalCenter
       // The island's own greys, opaque over the picture, like its chips.
       color: arrowMouse.containsMouse ? answer.host.theme.solid("stronger") : answer.host.theme.solid("raised")
