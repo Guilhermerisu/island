@@ -18,6 +18,7 @@
 //        | making (where an image being made will be)
 //        | table (rows, header) | image (src) | map (src, legend)
 //        | products (items: title, price, store, img, href, note?)
+//        | video (href, title, img, duration, details: [line])
 //        | places (items: name, rating, reviews, category, info, note, img,
 //                  photos, directions, site, phone, phoneLabel)
 //   sources: [{ site, title, snippet, href, link, icon }],
@@ -239,6 +240,47 @@
       directions: abs(dir.getAttribute("href")), site: site ? abs(site.getAttribute("href")) : "",
       phone: phoneLink ? phoneLink.getAttribute("href").replace(/^tel:/, "") : "", phoneLabel: phoneLink ? phoneLink.innerText.trim() : "" });
   }
+
+  // --- Videos: a card each, found by its preview (a <video>) ------------------
+  // Its card: the box round the preview holding its link out (the video's
+  // page), never one holding another video. Its thumbnail, length, title,
+  // and its lines under the title (views, "YouTube · channel").
+  // (Its length: "7:11", or "4m" on a short one.)
+  const DURATION = /^\d{1,2}(:\d{2}){1,2}$|^\d+\s?(s|m|min|h)$/i;
+  const videoCards = new Map();
+  for (const preview of panel.querySelectorAll("video")) {
+    // Its card: Google's box round it that isn't the answer's text (marked
+    // data-ignore-copy), holding this video only; else the nearest box
+    // round it with a link out.
+    const marked = preview.closest("[data-ignore-copy]");
+    const out = a => /^https?:\/\/(?!www\.google\.)/.test(abs(a.getAttribute("href")));
+    let card = marked && panel.contains(marked) && marked.querySelectorAll("video").length === 1 ? marked : null;
+    if (!card) {
+      card = preview;
+      for (let up = 0; up < 10 && card.parentElement && card.parentElement !== panel; up++) {
+        if (card.parentElement.querySelectorAll("video").length > 1) break;
+        card = card.parentElement;
+        if ([...card.querySelectorAll("a[href]")].some(out)) break;
+      }
+    }
+    const outbound = [...card.querySelectorAll("a[href]")].filter(out);
+    if (!outbound.length || [...videoCards.keys()].some(c => c.contains(card) || card.contains(c))) continue;
+    const thumb = [...card.querySelectorAll("img")].sort((x, y) => size(y) - size(x))[0];
+    // (Its lines as shown; its button's label, the screen readers', only
+    // when it shows none.)
+    const said = lines(card).map(l => l.replace(/\u00a0/g, " ")).filter(l => !DURATION.test(l));
+    const named = card.querySelector("[role=button][aria-label]");
+    const title = said[0] || (named && named.getAttribute("aria-label")) || "";
+    videoCards.set(card, { href: abs(outbound[0].getAttribute("href")), title, img: thumb ? img(thumb) : "",
+      duration: lines(card).find(l => DURATION.test(l)) || "",
+      details: said.filter(l => l !== title && !title.startsWith(l) && l.length < 80).slice(0, 2) });
+  }
+  // The videos in a box the walk passes over (Google's labels and rows
+  // hold them): read all the same, once.
+  const videosIn = n => {
+    for (const [card, video] of videoCards)
+      if (!video.read && n.contains(card)) { video.read = true; push(Object.assign({ kind: "video", text: video.title, cites: [] }, video, { read: undefined })) }
+  };
 
   // --- Reading the answer, block by block --------------------------------------
   const blocks = [];
@@ -578,6 +620,7 @@
       return;
     }
     if (placeCards.has(n)) { pushTile("places", placeCards.get(n)); return }
+    if (videoCards.has(n)) { videosIn(n); return }
     // A file Google made for the request (a CSV, a PDF, a document): a link
     // to it on Google's user-content host, its name then its type as lines.
     if (n.tagName === "A" && /^https:\/\/[^/]+\.usercontent\.google\.com\//.test(abs(n.getAttribute("href"))) && !n.querySelector("img")) {
@@ -618,7 +661,7 @@
       }
       return;
     }
-    if (n.hasAttribute("data-ignore-copy")) { quizzesIn(n); return }         // labels, buttons, rows
+    if (n.hasAttribute("data-ignore-copy")) { quizzesIn(n); videosIn(n); return } // labels, buttons, rows
     // A code card: language label, the code, and a disclaimer.
     // Code Google keeps folded away (the code it ran to make a file),
     // behind its "Show code": a small box with that button showing and the

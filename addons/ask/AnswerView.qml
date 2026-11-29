@@ -627,7 +627,7 @@ Item {
   // An answer as text, as Google's own Copy has it: its words line by line
   // (lists as bullets), code as it is, a table's rows, a quiz whole (each
   // question, its options and hint, then the answer key), Google's choices,
-  // places, products and files by name; pictures left out.
+  // places, products, videos and files by name; pictures left out.
   // Links as Google's Copy has them: a linked name with its address after
   // it ("Rome (https://…)"), each paragraph's sources after it, numbered
   // through the answer ("[1] (https://…)").
@@ -689,6 +689,7 @@ Item {
       else if (k === "products") (b.items || []).forEach(function(p) {
         out.push(p.title + (p.price ? " \u2014 " + p.price : "") + (p.store ? " (" + p.store + ")" : ""))
       })
+      else if (k === "video") out.push(b.title + (b.href ? " (" + b.href + ")" : ""))
       else if (k === "file") out.push(b.name || b.title || "")
     })
     return out.join("\n").replace(/\n{3,}/g, "\n\n").trim()
@@ -1700,7 +1701,7 @@ Item {
             // one line of text, rich (bold, italics) when it has any.
             Item {
               id: textHolder
-              visible: !/^(table|image|code|products|places|map|generated|making|quiz|choices|file|asked|photos|links|sources|notice)$/.test(block.kind)
+              visible: !/^(table|image|code|products|places|map|generated|making|quiz|choices|file|video|asked|photos|links|sources|notice)$/.test(block.kind)
               width: parent.width
               height: visible ? blockText.implicitHeight : 0
               // A quote's bar.
@@ -1939,6 +1940,7 @@ Item {
             QuizBlock { answer: answerView; block: parent; width: parent.width }
             ChoiceBlock { answer: answerView; block: parent; width: parent.width }
             FileCard { answer: answerView; block: parent; width: parent.width }
+            VideoCard { answer: answerView; block: parent; width: parent.width }
             // A file Google's making (or the island fetching, for its
             // preview): a pill where its card will be.
             GeneratingPill {

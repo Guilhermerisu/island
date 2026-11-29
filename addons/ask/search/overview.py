@@ -254,6 +254,8 @@ def save_answer(result, folder):
     for block in result.get("blocks", []):
         if block.get("kind") in ("map", "image"):
             wanted.append((block.get("src"), PICTURE_MAX))
+        elif block.get("kind") == "video":
+            wanted.append((block.get("img"), PICTURE_MAX))
         elif block.get("kind") == "generated":
             wanted += [(block.get("src"), MADE_MAX), (block.get("original"), MADE_MAX)]
         for item in block.get("items", []) if block.get("kind") in ("places", "products") else []:
@@ -304,6 +306,8 @@ def save_answer(result, folder):
             for item in block.get("items", []):
                 item["img"] = picture(item.get("img"))
                 item.pop("pid", None)
+        elif kind == "video":
+            block["img"] = picture(block.get("img"))
         for cite in block.get("cites") or []:
             cite["icon"] = picture(cite.get("icon"), ICON_MAX)
         blocks.append(block)
