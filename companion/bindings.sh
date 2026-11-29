@@ -45,6 +45,7 @@ catalog=(
   'timer|Timer|show timer|||timer'
   'stats|System Stats|addonSettings stats|||stats'
   'agents|Agents|addonSettings agents|||agents'
+  'answer|Ask Answer|answer|SUPER + SHIFT + A||ask'
   'displays|Displays|addonSettings displays|||displays'
 )
 

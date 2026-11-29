@@ -102,8 +102,8 @@ Addon {
     host.view = "rest"
     runAccountJob(["--add-account", email], function(out) { if (/"signed-in"/.test(out)) askAddon.reopen() })
   }
-  // The answer to the last question, open again (searched anew).
-  function reopen() { if (question) host.view = "answer" }
+  // The answer to the last question, searched anew.
+  function reopen() { if (question) search() }
   // Google signs out only all accounts at once.
   function signOut() { host.addons.setOption("ask", "googleAccount", 0); runAccountJob(["--signout"]) }
   function switchAccount(index) { host.addons.setOption("ask", "googleAccount", index) }
@@ -157,6 +157,25 @@ Addon {
     question = text
     questionImages = (host.searchImages || []).slice()
     host.searchImages = []
+    search()
+  }
+
+  // The answer opens as it's asked, the dots up while it comes (see
+  // AnswerView). Closed while it's coming (Esc, a click outside), it goes
+  // to the background: the island back at rest, ringed in Google's colours
+  // (see Addon's `halo`, IslandHalo), the answer waiting there, coming or
+  // in, to be opened (a click on the clock, or the island's `answer`
+  // keybinding), for `keptFor` at most. Closed once it's in, it goes.
+  signal searchRequested()
+  // Esc, from the `answer` keybinding (see Island.qml).
+  signal escapeRequested()
+  // The answer's state (set by AnswerView): "working", "done", or "" (none).
+  property string answerState: ""
+  halo: host.view === "answer" ? "" : answerState
+  function haloClicked() { host.view = "answer" }
+  readonly property int keptFor: 30 * 60 * 1000
+  function search() {
+    searchRequested()
     host.view = "answer"
   }
 

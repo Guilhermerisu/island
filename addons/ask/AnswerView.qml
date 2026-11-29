@@ -176,18 +176,52 @@ Item {
   // header, over the answer).
   implicitHeight: Math.max(layout.implicitHeight, accountButton.height + accountButton.menuReach)
 
+  // A search under way or an answer kept in the background (see AskAddon):
+  // from its start until it's closed.
+  property bool session: false
   onActiveChanged: {
     if (active) {
-      start(ask.question)
+      // Opened with nothing under way (from the command line, say): searched
+      // here.
+      if (!session) start(ask.question)
       Qt.callLater(function() { answer.forceActiveFocus() })
     } else {
-      runner.running = false
       previewedFile = null
-      clearFiles()
+      expandedImage = ""
+      // Closed (Esc, a click outside, another view) while it's still coming:
+      // it goes to the background (see AskAddon), to wait there till it's
+      // opened; closed once it's in, it goes.
+      if (!busy) dismiss()
     }
   }
-  // Esc closes a large image first, then the answer.
-  Keys.onEscapePressed: { if (expandedImage) expandedImage = ""; else host.view = "rest" }
+  Connections {
+    target: answer.ask
+    function onSearchRequested() { answer.start(answer.ask.question) }
+    function onEscapeRequested() { if (answer.active) answer.pressEscape() }
+  }
+  // Esc: a large image closes first, then the answer.
+  function pressEscape() {
+    if (expandedImage) expandedImage = ""
+    else host.view = "rest"
+  }
+  onBusyChanged: if (session) ask.answerState = busy ? "working" : "done"
+  // In, in the background: gone after a while.
+  Timer {
+    running: !answer.active && answer.ask.answerState === "done"
+    interval: answer.ask.keptFor
+    onTriggered: answer.dismiss()
+  }
+  // The answer gone: its search stopped, its files deleted.
+  function dismiss() {
+    runner.running = false
+    previewedFile = null
+    expandedImage = ""
+    clearFiles()
+    session = false
+    busy = false
+    ask.answerState = ""
+  }
+  Keys.onEscapePressed: pressEscape()
   // Google's answer keeps a search box on top: clicking it, "/", or typing
   // (its first letter, carried over) goes back to the menu's search.
   Keys.onPressed: function(event) {
@@ -239,7 +273,9 @@ Item {
     question = String(q || "").trim()
     clear()
     if ((!question && !(ask.questionImages || []).length) || !provider) return
+    session = true
     busy = true
+    ask.answerState = "working"
     runner.running = false
     clearFiles()
     launch(fresh)
@@ -853,12 +889,33 @@ Item {
       AccountButton { id: accountButton; answer: answerView }
     }
 
-    // Thinking: three dots in the theme's text colour (white on a dark
-    // theme), pulsing in turn, at the island's resting height.
+    // Thinking (searching, Google's check, another quiz, a choice sent):
+    // three dots pulsing in turn, in Google's colours, each going round all
+    // four (blue, red, yellow, green) a step behind the one before, so the
+    // three together keep turning through them. Closed, the search goes
+    // on in the background (see onActiveChanged).
     Item {
+      id: dots
       visible: answer.thinking
       Layout.fillWidth: true
       Layout.preferredHeight: answer.host.clockHeight
+      // Google's interface tones, as the island's ring has them (see
+      // IslandHalo).
+      readonly property var tones: ["#1a73e8", "#d93025", "#f9ab00", "#1e8e3e"]
+      // How far round the colours have come: one step a beat.
+      property real turn: 0
+      NumberAnimation on turn {
+        running: answer.thinking && answer.active
+        from: 0; to: 4; duration: 4 * 700
+        loops: Animation.Infinite
+      }
+      function colourAt(t) {
+        var i = Math.floor(t) % 4, f = t - Math.floor(t)
+        // Held on each colour most of the beat, eased into the next.
+        f = f < 0.6 ? 0 : (f - 0.6) / 0.4
+        f = f * f * (3 - 2 * f)
+        return Qt.tint(tones[i], Qt.alpha(tones[(i + 1) % 4], f))
+      }
       Row {
         anchors.centerIn: parent
         spacing: 6
@@ -869,14 +926,14 @@ Item {
             width: 6
             height: 6
             radius: 3
-            color: answer.host.theme.text
-            opacity: 0.3
+            color: dots.colourAt((dots.turn + 4 - index) % 4)
+            opacity: 0.45
             SequentialAnimation on opacity {
               running: answer.thinking && answer.active
               loops: Animation.Infinite
               PauseAnimation { duration: index * 160 }
               NumberAnimation { to: 1; duration: 320; easing.type: Easing.OutQuad }
-              NumberAnimation { to: 0.3; duration: 320; easing.type: Easing.InQuad }
+              NumberAnimation { to: 0.45; duration: 320; easing.type: Easing.InQuad }
               PauseAnimation { duration: (2 - index) * 160 + 200 }
             }
           }

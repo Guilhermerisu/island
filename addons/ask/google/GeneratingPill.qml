@@ -31,11 +31,11 @@ Item {
           centerX: pill.width / 2
           centerY: pill.height / 2
           angle: sweep.angle
-          GradientStop { position: 0.00; color: "#4285f4" }
-          GradientStop { position: 0.25; color: "#ea4335" }
-          GradientStop { position: 0.50; color: "#fbbc04" }
-          GradientStop { position: 0.75; color: "#34a853" }
-          GradientStop { position: 1.00; color: "#4285f4" }
+          GradientStop { position: 0.00; color: "#1a73e8" }
+          GradientStop { position: 0.25; color: "#d93025" }
+          GradientStop { position: 0.50; color: "#f9ab00" }
+          GradientStop { position: 0.75; color: "#1e8e3e" }
+          GradientStop { position: 1.00; color: "#1a73e8" }
         }
         PathRectangle { width: pill.width; height: pill.height; radius: pill.height / 2 }
       }
@@ -67,10 +67,10 @@ Item {
       opacity: 0.08
       gradient: Gradient {
         orientation: Gradient.Horizontal
-        GradientStop { position: 0.00; color: "#4285f4" }
-        GradientStop { position: 0.33; color: "#ea4335" }
-        GradientStop { position: 0.66; color: "#fbbc04" }
-        GradientStop { position: 1.00; color: "#34a853" }
+        GradientStop { position: 0.00; color: "#1a73e8" }
+        GradientStop { position: 0.33; color: "#d93025" }
+        GradientStop { position: 0.66; color: "#f9ab00" }
+        GradientStop { position: 1.00; color: "#1e8e3e" }
       }
     }
     Text {

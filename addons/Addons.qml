@@ -456,6 +456,13 @@ Item {
     return first
   }
 
+  // The addon whose background work rings the island (see Addon's `halo`),
+  // if any: the first in registry order.
+  readonly property var halo: {
+    for (var i = 0; i < loaded.length; i++) if (loaded[i].halo) return loaded[i]
+    return null
+  }
+
   // Every enabled addon's views, and its control center tiles keyed
   // "<addon id>.<tile key>".
   readonly property var views: {

@@ -530,6 +530,15 @@ Item {
     function apps(): string { return root.toggleView("apps") }
     function power(): string { return root.toggleView("power") }
     // Ask AI's, while that addon is enabled (see addons/ask).
+    // The answer in the background (see AskAddon): shown; open, closed as
+    // Esc closes it (still coming, back to the background).
+    function answer(): string {
+      var ask = root.addons.root("ask")
+      if (!ask) return root.view
+      if (root.view === "answer") ask.escapeRequested()
+      else if (ask.answerState) root.view = "answer"
+      return ask.answerState ? root.view : "none"
+    }
     function ask(question: string): string {
       var ask = root.addons.root("ask")
       if (ask) ask.ask(question)
@@ -767,6 +776,15 @@ Item {
           z: -1
         }
 
+        // An addon's work in the background, as a ring round the island
+        // (under it: only the rim shows); only on the island at rest (a live
+        // activity, a notification), not on an open view.
+        IslandHalo {
+          theme: root.theme
+          shape: island
+          phase: root.addons.halo && !root.surfaceOpen ? root.addons.halo.halo : ""
+        }
+
         NotchEar { shape: island }
         NotchEar { shape: island; mirrored: true }
 
@@ -985,7 +1003,12 @@ Item {
             onPressed: squishHold.restart()
             onClicked: function(mouse) {
               feedbackTimer.stop()
-              if (island.activePill) island.activePill.clicked(mouse)
+              // Something in the background ringing the island: shown by a
+              // click on the clock (in place of the control center), the
+              // clock alone or in a live activity's middle; the rest of a
+              // live activity keeps its own click.
+              if (root.addons.halo && root.view === "rest" && island.onClock(mouse)) root.addons.halo.haloClicked()
+              else if (island.activePill) island.activePill.clicked(mouse)
               else if (root.view === "rest" && root.setup.needsSetup) root.setup.pillClicked()
               else root.view = "controls"
             }
@@ -1020,6 +1043,16 @@ Item {
           }
 
           IslandLabel { id: clockLabel; host: root; pill: island.activePill; anchors.centerIn: parent }
+          // Whether a click (in the island) is on the clock: the island
+          // showing it (alone, or in a live activity's middle), within a
+          // little of it.
+          function onClock(mouse) {
+            if (!island.activePill) return true
+            if (!island.activePill.keepsClock) return false
+            if (!clockLabel.visible || clockLabel.opacity < 0.5) return false
+            var p = clockLabel.mapFromItem(island, mouse.x, mouse.y)
+            return p.x >= -12 && p.x <= clockLabel.width + 12
+          }
           TextMetrics { id: clockMetrics; font: clockLabel.font; text: root.clockStacked ? root.clockWidestText : root.clockText }
 
           Views { id: views; host: root; anchors.fill: parent }

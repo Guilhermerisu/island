@@ -16,6 +16,12 @@ import QtQuick
 //           ahead of the other addons' ongoing pills and fills the island,
 //           the clock hidden. With `pillFills` instead, it only fills the
 //           island (a pill grown on hover), keeping its place in the order.
+//   halo    "working" or "done" (or ""): something of the addon's going on
+//           in the background, as a ring round the island (see
+//           IslandHalo), on the island at rest: turning while it
+//           works, a burst round and then hardly turning once done. A
+//           click on the resting clock (not a live activity) then calls
+//           haloClicked() (to show it).
 //   views   [{ name, width, padding, component }], each opened with
 //           `show <name>`; its item is on screen while host.view is name.
 //           An item with surfaceWidth, surfacePadding, or surfaceRadius
@@ -193,6 +199,8 @@ Item {
   property real pillHeight: restHeight
   property real pillRadius: 0
   function pillClicked() { host.view = "controls" }
+  property string halo: ""
+  function haloClicked() {}
 
   property var views: []
   property var tiles: []
