@@ -59,8 +59,13 @@ Item {
   property string generatingLabel: ""
   // An image shown large, over the whole screen (a file path), or "".
   property string expandedImage: ""
+  // A file Google made, previewed over the screen (see google/FileViewer).
+  property var previewedFile: null
   // The answer is an image Google made (or is making).
   readonly property bool madeImage: blocks.some(function(b) { return b.kind === "generated" || b.kind === "making" })
+  // A file Google made (see google/FileCard): made for this asking, not a
+  // search to open in Google.
+  readonly property bool madeFile: blocks.some(function(b) { return b.kind === "file" })
   // A notice rather than an answer (a limit's note, a sign-in, Google's
   // check, an error, no answer): shown clean, without the answer's close.
   readonly property bool notice: needsSignin || blocked || error !== "" || generating || brief
@@ -176,6 +181,8 @@ Item {
       Qt.callLater(function() { answer.forceActiveFocus() })
     } else {
       runner.running = false
+      previewedFile = null
+      clearFiles()
     }
   }
   // Esc closes a large image first, then the answer.
@@ -233,6 +240,7 @@ Item {
     if ((!question && !(ask.questionImages || []).length) || !provider) return
     busy = true
     runner.running = false
+    clearFiles()
     launch(fresh)
   }
   // Another quiz, Google's own (its "Create another quiz" on the page the
@@ -273,6 +281,7 @@ Item {
     typingAt = 0
     generatingLabel = ""
     expandedImage = ""
+    previewedFile = null
     // A new search starts fresh: sources and the account menu closed, at the
     // top, carousel at its start, nothing selected.
     selFrom = null
@@ -349,6 +358,7 @@ Item {
       if (b.kind === "places") return (b.items || []).map(function(p) { return [p.name, p.rating ? "\u2605 " + p.rating : "", p.category, p.info, p.phoneLabel].filter(function(x) { return x }).join(" \u00b7 ") }).join("\n")
       if (b.kind === "products") return (b.items || []).map(function(p) { return p.title + (p.price ? " — " + p.price : "") + (p.store ? " (" + p.store + ")" : "") }).join("\n")
       if (b.kind === "code") return b.text.split("\n").map(function(l) { return "    " + l }).join("\n")
+      if (b.kind === "file") return b.name || b.title || ""
       return b.text
     }).join("\n\n")
   }
@@ -578,6 +588,45 @@ Item {
       + 'case $(file -b --mime-type "$1") in image/png) e=png;; image/webp) e=webp;; *) e=jpg;; esac; '
       + 'cp "$1" "$d/google-image-$(date +%Y%m%d-%H%M%S).$e"', "sh", file]
     helper.startDetached()
+  }
+  // Saves a file Google made to the Downloads folder under its own name
+  // ("name (2).csv" when that's taken): copied from where the search kept
+  // it, or, too large to fetch ahead (see overview.py's FILE_MAX), fetched
+  // from Google's link.
+  function saveFile(file, name) { saveToDownloads('cp "$1" "$to"', file, name) }
+  function saveFromUrl(url, name) { saveToDownloads('curl -sfL -o "$to.part" -- "$1" && mv "$to.part" "$to" || rm -f "$to.part"', url, name) }
+  function saveToDownloads(how, from, name) {
+    helper.command = ["sh", "-c", 'd=$(xdg-user-dir DOWNLOAD 2>/dev/null); [ -n "$d" ] && [ "$d" != "$HOME" ] || d="$HOME/Downloads"; mkdir -p "$d"; '
+      + 'base="${2%.*}"; ext="${2##*.}"; [ "$ext" = "$2" ] && ext="" || ext=".$ext"; to="$d/$2"; n=2; '
+      + 'while [ -e "$to" ]; do to="$d/$base ($n)$ext"; n=$((n+1)); done; ' + how, "sh", from, name || "file"]
+    helper.startDetached()
+  }
+  // A file's type as files show in file managers: its glyph (Material
+  // Design Icons) and colour.
+  function fileLook(type) {
+    if (type === "pdf") return { glyph: "󰈦", color: "#e5534b" }
+    if (/^(docx?|odt|rtf)$/.test(type)) return { glyph: "󰈬", color: "#4c8bf5" }
+    if (/^(xlsx?|ods|csv|tsv)$/.test(type)) return { glyph: "󰈛", color: "#34a853" }
+    if (/^(pptx?|odp)$/.test(type)) return { glyph: "󰈧", color: "#f29900" }
+    if (/^(md|markdown|txt)$/.test(type)) return { glyph: "󰈙", color: host.theme.secondary }
+    return { glyph: "󰈮", color: host.theme.secondary }
+  }
+  // "PDF · 13 KB · 3 pages".
+  function fileDetails(file) {
+    var n = file.size || 0
+    var size = !(n > 0) ? "" : n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(n < 10240 ? 1 : 0) + " KB" : (n / 1048576).toFixed(1) + " MB"
+    var bits = [String(file.type || "").toUpperCase(), size]
+    var p = file.preview
+    if (p && p.kind === "pages" && p.count > 0) bits.push(p.count === 1 ? "1 page" : p.count + " pages")
+    return bits.filter(function(x) { return x }).join(" · ")
+  }
+  // The files a search fetched (see overview.py's FILES) go with its
+  // answer: when it closes, or another search starts. (LibreOffice's
+  // profile, for previews, stays.)
+  Process { id: fileSweeper }
+  function clearFiles() {
+    fileSweeper.command = ["sh", "-c", 'd="${XDG_RUNTIME_DIR:-/tmp}/island-files"; [ -d "$d" ] && find "$d" -mindepth 1 -maxdepth 1 ! -name office-profile -exec rm -rf {} +']
+    fileSweeper.startDetached()
   }
   // Searched again as another account; one picked while the account menu
   // is open (the one in use taken off) once it closes, so nothing jumps
@@ -1118,7 +1167,7 @@ Item {
             // one line of text, rich (bold, italics) when it has any.
             Item {
               id: textHolder
-              visible: block.kind !== "table" && block.kind !== "image" && block.kind !== "code" && block.kind !== "products" && block.kind !== "places" && block.kind !== "map" && block.kind !== "generated" && block.kind !== "making" && block.kind !== "quiz" && block.kind !== "choices"
+              visible: block.kind !== "table" && block.kind !== "image" && block.kind !== "code" && block.kind !== "products" && block.kind !== "places" && block.kind !== "map" && block.kind !== "generated" && block.kind !== "making" && block.kind !== "quiz" && block.kind !== "choices" && block.kind !== "file"
               width: parent.width
               height: visible ? blockText.implicitHeight : 0
               // A quote's bar.
@@ -1184,6 +1233,16 @@ Item {
             GeneratedImage { answer: answerView; block: parent }
             QuizBlock { answer: answerView; block: parent; width: parent.width }
             ChoiceBlock { answer: answerView; block: parent; width: parent.width }
+            FileCard { answer: answerView; block: parent; width: parent.width }
+            // A file Google's making (or the island fetching, for its
+            // preview): a pill where its card will be.
+            GeneratingPill {
+              visible: block.kind === "file" && !block.modelData.path && !block.modelData.tooLarge && answer.busy
+              height: visible ? implicitHeight : 0
+              answer: answerView
+              text: "Generating file…"
+              running: visible && answer.active
+            }
             // An image being made (or Google thinking longer): a pill where
             // it will be (see google/GeneratingPill).
             GeneratingPill {
@@ -1280,7 +1339,7 @@ Item {
       // Not under an image Google made (it has its own download), a quiz, nor
       // a short note; a sign-in or Google's check keep their button here.
       // As soon as the whole answer's in (its writing out may still be going).
-      visible: answer.google && !answer.busy && answer.searchUrl !== "" && !answer.madeImage
+      visible: answer.google && !answer.busy && answer.searchUrl !== "" && !answer.madeImage && !answer.madeFile
         && !answer.playable
         && (!answer.brief || answer.needsSignin || answer.blocked)
       Layout.fillWidth: true
@@ -1415,6 +1474,18 @@ Item {
           onClicked: answer.copy()
         }
       }
+    }
+  }
+
+  // A file Google made, previewed over everything on the screen (see
+  // google/FileViewer).
+  LazyLoader {
+    active: answer.previewedFile !== null
+    FileViewer {
+      answer: answerView
+      file: answer.previewedFile
+      screen: answer.QsWindow.window ? answer.QsWindow.window.screen : null
+      onDismissed: answer.previewedFile = null
     }
   }
 

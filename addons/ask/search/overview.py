@@ -295,7 +295,7 @@ def drop_unsaved(result):
 # Blocks that are live or made for each asking (a quiz, an image Google
 # made): an answer holding one is never saved, so asking again brings a new
 # one.
-INTERACTIVE = ("quiz", "generated", "making", "choices")
+INTERACTIVE = ("quiz", "generated", "making", "choices", "file")
 
 
 def brief(result):
@@ -426,6 +426,319 @@ def save_answer(query, result, light, account=None, keep=True):
     if len(text.encode()) <= 64 << 10:
         with open(os.path.join(entry, "answer.json"), "w", encoding="utf-8") as f:
             f.write(text)
+
+
+# --- Files Google makes --------------------------------------------------------
+# A file Google made (a CSV, a PDF, a document) is fetched as soon as the
+# page shows it (see fetch_file_early), into a folder of its own, with a
+# preview of it: so it's looked at in the island before it's saved
+# anywhere, and saving it is a copy. Its link lasts a while only, and what's
+# made for one asking isn't cached (see INTERACTIVE).
+
+FILES = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "island-files")
+FILE_MAX = 60 << 20                  # past this: no preview, saved from Google's link
+FILES_TTL = 60 * 60                  # (the island clears them when the answer closes)
+PREVIEW_PAGES = 10
+PREVIEW_ROWS = 100
+PREVIEW_COLUMNS = 30
+PREVIEW_LINES = 400
+OFFICE = ("docx", "doc", "odt", "rtf", "xlsx", "xls", "ods", "pptx", "ppt", "odp")
+
+
+def prune_files():
+    """Files from over an hour ago go."""
+    try:
+        names = os.listdir(FILES)
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(FILES, name)
+        try:
+            if time.time() - os.path.getmtime(path) > FILES_TTL:
+                shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            pass
+
+
+def file_name(header, title, kind):
+    """The name the file comes with (its Content-Disposition), or its title
+    and type; never a path."""
+    name = ""
+    m = re.search(r"filename\*=UTF-8''([^;]+)", header or "", re.I)
+    if m:
+        name = urllib.parse.unquote(m.group(1).strip().strip('"'))
+    else:
+        m = re.search(r'filename="?([^";]+)"?', header or "", re.I)
+        name = m.group(1).strip() if m else ""
+    if not name:
+        name = (title or "file") + ("." + kind if kind else "")
+    name = os.path.basename(name.replace("\\", "/")).strip(". ") or "file"
+    return name[:120]
+
+
+def run_quiet(argv, timeout):
+    """A tool's output, or "" if it fails or takes too long."""
+    import subprocess
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def pdf_pages(pdf, folder):
+    """A PDF's first pages as pictures (poppler's pdftoppm), and how many
+    pages it has."""
+    if not shutil.which("pdftoppm"):
+        return [], 0
+    run_quiet(["pdftoppm", "-png", "-r", "150", "-l", str(PREVIEW_PAGES), pdf, os.path.join(folder, "page")], 30)
+    pages = sorted(os.path.join(folder, n) for n in os.listdir(folder) if re.match(r"page-\d+\.png$", n))
+    m = re.search(r"^Pages:\s+(\d+)", run_quiet(["pdfinfo", pdf], 10), re.M)
+    return pages, int(m.group(1)) if m else len(pages)
+
+
+def office_pdf(path, folder):
+    """An office document as a PDF (LibreOffice, when there is one: on a
+    profile of its own, so an open LibreOffice doesn't stop it), or ""."""
+    office = shutil.which("soffice") or shutil.which("libreoffice")
+    if not office:
+        return ""
+    out = os.path.join(folder, "pdf")
+    os.makedirs(out, exist_ok=True)
+    run_quiet([office, "-env:UserInstallation=file://" + os.path.join(FILES, "office-profile"),
+               "--headless", "--convert-to", "pdf", "--outdir", out, path], 60)
+    pdfs = [os.path.join(out, n) for n in os.listdir(out) if n.endswith(".pdf")]
+    return pdfs[0] if pdfs else ""
+
+
+def table_preview(rows):
+    """A table's preview: its first rows, at most PREVIEW_COLUMNS (empty ones at
+    the left dropped); a title over it (lone cells in its first rows, as a
+    sheet's merged heading) apart."""
+    more = len(rows) > PREVIEW_ROWS
+    rows = [r[:PREVIEW_COLUMNS] for r in rows[:PREVIEW_ROWS]]
+    while rows and all(not (r[:1] or [""])[0].strip() for r in rows):
+        rows = [r[1:] for r in rows]
+    wide = max((len([x for x in r if x.strip()]) for r in rows), default=0)
+    caption = []
+    while wide > 1 and len(rows) > 1 and len([x for x in rows[0] if x.strip()]) == 1:
+        caption.append(next(x for x in rows.pop(0) if x.strip()).strip())
+    if not rows:
+        return None
+    return {"kind": "table", "rows": rows, "caption": " · ".join(caption), "more": more}
+
+
+def office_text(path, kind):
+    """What an office file says, without LibreOffice: a sheet's rows (xlsx),
+    or the text's paragraphs (docx, pptx)."""
+    import zipfile
+    from xml.etree import ElementTree
+    try:
+        z = zipfile.ZipFile(path)
+    except (OSError, zipfile.BadZipFile):
+        return None
+    local = lambda tag: tag.rsplit("}", 1)[-1]
+    try:
+        if kind == "xlsx":
+            shared = []
+            if "xl/sharedStrings.xml" in z.namelist():
+                for si in ElementTree.fromstring(z.read("xl/sharedStrings.xml")):
+                    shared.append("".join(t.text or "" for t in si.iter() if local(t.tag) == "t"))
+            # Dates are numbers (days since 1899-12-30) in a date's format:
+            # shown in its order (day first, month first, or year first).
+            dates = {}
+            if "xl/styles.xml" in z.namelist():
+                styles = ElementTree.fromstring(z.read("xl/styles.xml"))
+                codes = {e.get("numFmtId"): e.get("formatCode") or "" for e in styles.iter() if local(e.tag) == "numFmt"}
+                xfs = next((e for e in styles.iter() if local(e.tag) == "cellXfs"), None)
+                for i, xf in enumerate(xfs if xfs is not None else []):
+                    fid = xf.get("numFmtId") or "0"
+                    code = re.sub(r'"[^"]*"|\[[^\]]*\]', "", codes.get(fid, "")).lower()
+                    if fid.isdigit() and (14 <= int(fid) <= 17 or int(fid) == 22):
+                        dates[str(i)] = "%d/%m/%Y"
+                    elif "d" in code and "y" in code:
+                        dates[str(i)] = "%Y-%m-%d" if code.index("y") < code.index("d") else \
+                            "%m/%d/%Y" if "m" in code and code.index("m") < code.index("d") else "%d/%m/%Y"
+
+            def shown(c, v):
+                if c.get("t") == "s":
+                    return shared[int(v)] if v.isdigit() and int(v) < len(shared) else v
+                if c.get("s") in dates and re.match(r"^\d+(\.\d+)?$", v or ""):
+                    import datetime
+                    return (datetime.date(1899, 12, 30) + datetime.timedelta(days=int(float(v)))).strftime(dates[c.get("s")])
+                # (A number as Excel shows it: 89.9, not 89.90000000000001.)
+                if c.get("t") in (None, "n") and re.match(r"^-?\d+\.\d{10,}$", v or ""):
+                    return format(float(v), ".12g")
+                return v
+
+            def column(ref):
+                n = 0
+                for ch in re.match(r"[A-Z]*", ref or "").group(0):
+                    n = n * 26 + ord(ch) - 64
+                return n - 1
+
+            sheets = sorted((n for n in z.namelist() if re.match(r"xl/worksheets/sheet\d+\.xml$", n)),
+                            key=lambda n: int(re.findall(r"\d+", n)[-1]))
+            if not sheets:
+                return None
+            rows = []
+            for row in ElementTree.fromstring(z.read(sheets[0])).iter():
+                if local(row.tag) != "row":
+                    continue
+                cells = []
+                for c in row:
+                    if local(c.tag) != "c":
+                        continue
+                    v = next((x.text or "" for x in c.iter() if local(x.tag) in ("v", "t")), "")
+                    # (Empty cells aren't written: each at its column.)
+                    at = column(c.get("r")) if c.get("r") else len(cells)
+                    if 0 <= at < 50:
+                        cells += [""] * (at - len(cells))
+                        cells.append(shown(c, v))
+                if any(x.strip() for x in cells):
+                    rows.append(cells)
+                if len(rows) > PREVIEW_ROWS:
+                    break
+            return table_preview(rows)
+        parts = ["word/document.xml"] if kind == "docx" else \
+            sorted((n for n in z.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", n)), key=lambda n: int(re.findall(r"\d+", n)[-1]))
+        paragraphs = []
+        for part in parts:
+            for p in ElementTree.fromstring(z.read(part)).iter():
+                if local(p.tag) == "p":
+                    line = "".join(t.text or "" for t in p.iter() if local(t.tag) == "t").strip()
+                    if line:
+                        paragraphs.append(line)
+        return {"kind": "text", "text": "\n".join(paragraphs[:PREVIEW_LINES])} if paragraphs else None
+    except (KeyError, ElementTree.ParseError, ValueError):
+        return None
+
+
+def file_preview(path, kind, folder):
+    """What the island shows of the file before it's saved: its first pages
+    (a PDF, an office document), its first rows (CSV, spreadsheet), its
+    first lines (text, Markdown, code), or itself (a picture)."""
+    import csv
+    import mimetypes
+    mime = mimetypes.guess_type(path)[0] or ""
+    if kind == "pdf" or mime == "application/pdf":
+        pages, count = pdf_pages(path, folder)
+        return {"kind": "pages", "pages": pages, "count": count} if pages else None
+    if mime.startswith("image/"):
+        return {"kind": "image"}
+    # (A spreadsheet reads best as its rows; LibreOffice prints it as pages.)
+    if kind == "xlsx":
+        table = office_text(path, kind)
+        if table:
+            return table
+    if kind in OFFICE:
+        pdf = office_pdf(path, folder)
+        if pdf:
+            pages, count = pdf_pages(pdf, folder)
+            if pages:
+                return {"kind": "pages", "pages": pages, "count": count}
+        return office_text(path, kind) if kind in ("xlsx", "docx", "pptx") else None
+    with open(path, "rb") as f:
+        head = f.read(256 << 10)
+    if b"\0" in head:
+        return None
+    try:
+        text = head.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = head.decode("latin-1")
+    if kind in ("csv", "tsv"):
+        dialect = "excel-tab" if kind == "tsv" else "excel"
+        try:
+            dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t|")
+        except csv.Error:
+            pass
+        rows = []
+        for row in csv.reader(text.splitlines(), dialect):
+            if any(c.strip() for c in row):
+                rows.append(row)
+            if len(rows) > PREVIEW_ROWS:
+                break
+        if rows:
+            return table_preview(rows)
+    lines = text.splitlines()
+    return {"kind": "markdown" if kind in ("md", "markdown") else "text",
+            "text": "\n".join(lines[:PREVIEW_LINES]), "more": len(lines) > PREVIEW_LINES}
+
+
+def keep_file(block):
+    """Fetch a file block's file and preview it (into the block: path, name,
+    size, preview). One over FILE_MAX isn't fetched: its name and size only,
+    marked tooLarge (the island saves it from its link). Left as it was if
+    it can't be fetched (the island then offers its link)."""
+    href = block.get("href") or ""
+    if not href.startswith("https://"):
+        return block
+    folder = os.path.join(FILES, hashlib.sha1(href.encode()).hexdigest()[:16])
+    kind = (block.get("type") or "").lower()
+    try:
+        req = urllib.request.Request(href, headers={"User-Agent": BROWSER_AGENT})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            header = r.headers.get("Content-Disposition", "")
+            name = file_name(header, block.get("title"), block.get("type"))
+            kind = kind or os.path.splitext(name)[1][1:].lower()
+            length = int(r.headers.get("Content-Length") or 0)
+            data = r.read(FILE_MAX + 1) if length <= FILE_MAX else b""
+    except Exception as e:  # noqa: BLE001
+        print("[file] %s" % e, file=sys.stderr, flush=True)
+        return block
+    if length > FILE_MAX or len(data) > FILE_MAX:
+        block.update({"name": name, "size": max(length, len(data)), "type": kind, "tooLarge": True})
+        return block
+    if not data:
+        return block
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    path = os.path.join(folder, name)
+    with open(path, "wb") as f:
+        f.write(data)
+    block.update({"path": path, "name": name, "size": len(data), "type": kind})
+    try:
+        block["preview"] = file_preview(path, kind, folder)
+    except Exception as e:  # noqa: BLE001
+        print("[file preview] %s" % e, file=sys.stderr, flush=True)
+        block["preview"] = None
+    return block
+
+
+def fetch_file_early(poll, block):
+    """Start fetching (and previewing) a file as soon as the page shows it,
+    while Google's still writing around it: by the answer's end it's in."""
+    href = block.get("href") or ""
+    early = poll.setdefault("files", {})
+    if not href or href in early:
+        return
+    os.makedirs(FILES, mode=0o700, exist_ok=True)
+    prune_files()
+    pool = ThreadPoolExecutor(max_workers=1)
+    early[href] = pool.submit(keep_file, dict(block))
+    pool.shutdown(wait=False)
+    mark("file seen: fetching")
+
+
+def keep_files(result, early=None):
+    """Every file the answer has: the ones fetched early (see
+    fetch_file_early) as they came, the rest fetched now, side by side."""
+    files = [b for b in result.get("blocks") or [] if b.get("kind") == "file"]
+    if not files:
+        return
+    os.makedirs(FILES, mode=0o700, exist_ok=True)
+    early = early or {}
+
+    def kept(block):
+        job = early.get(block.get("href"))
+        try:
+            got = job.result(timeout=90) if job else keep_file(dict(block))
+        except Exception as e:  # noqa: BLE001
+            print("[file] %s" % e, file=sys.stderr, flush=True)
+            return
+        block.update({k: v for k, v in got.items() if k in ("path", "name", "size", "type", "preview", "tooLarge")})
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(kept, files))
+    mark("files kept")
 
 
 # --- The search ----------------------------------------------------------------
@@ -1040,7 +1353,7 @@ def read_answer(query, light, account, url, view=None, images=()):
     window.add(view)
     window.show_all()
 
-    fresh_poll = {"shape": None, "still": 0, "waited": 0, "started": False, "last": None, "final": None, "making": False, "thinking": False, "told": "", "shown": None}
+    fresh_poll = {"shape": None, "still": 0, "waited": 0, "started": False, "last": None, "final": None, "making": False, "thinking": False, "told": "", "files": {}, "shown": None}
     poll = dict(fresh_poll, t0=time.time())
 
     # Settles the search once: the first outcome wins and the loop ends;
@@ -1140,6 +1453,10 @@ def read_answer(query, light, account, url, view=None, images=()):
         if poll.get("after_turns") and (result.get("turns") or 0) <= poll["after_turns"]:
             return
         poll["last"] = result
+        # A file Google made: fetched as soon as it shows.
+        for block in result.get("blocks") or []:
+            if block.get("kind") == "file":
+                fetch_file_early(poll, block)
         # An image being made: the island shows that while it waits.
         if result.get("generating") and not poll["making"]:
             poll["making"] = True
@@ -1409,6 +1726,7 @@ def deliver(query, light, account, url, poll, keep=True):
                 b["loading"] = False
     result["url"] = url
     if result.get("state") == "ok":
+        keep_files(result, poll.get("files"))
         # The cache is a nicety: if saving fails, the answer still shows.
         try:
             save_answer(query, result, light, account, keep)

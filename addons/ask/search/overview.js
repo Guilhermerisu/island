@@ -548,6 +548,14 @@
       return;
     }
     if (placeCards.has(n)) { pushTile("places", placeCards.get(n)); return }
+    // A file Google made for the request (a CSV, a PDF, a document): a link
+    // to it on Google's user-content host, its name then its type as lines.
+    if (n.tagName === "A" && /^https:\/\/[^/]+\.usercontent\.google\.com\//.test(abs(n.getAttribute("href"))) && !n.querySelector("img")) {
+      const parts = lines(n);
+      push({ kind: "file", href: abs(n.getAttribute("href")), title: parts[0] || "",
+             type: parts.length > 1 ? parts[parts.length - 1].toLowerCase() : "" });
+      return;
+    }
     if (n.matches('a[href*="ai_overviews"]')) return;                       // "Learn more"
     if (isCite(n)) { if (cur) cur.cites.push(cite(n)); return }
     // aria-hidden marks citation chips, but also answer text waiting for its
