@@ -165,13 +165,23 @@ Addon {
   // to the background: the island back at rest, ringed in Google's colours
   // (see Addon's `halo`, IslandHalo), the answer waiting there, coming or
   // in, to be opened (a click on the clock, or the island's `answer`
-  // keybinding), for `keptFor` at most. Closed once it's in, it goes.
+  // keybinding), for `keptFor` at most. Closed once it's in, it goes; sent
+  // there by the keybinding, it stays, in or not.
   signal searchRequested()
-  // Esc, from the `answer` keybinding (see Island.qml).
-  signal escapeRequested()
+  // The `answer` keybinding, the answer open: to the background (see
+  // Island.qml).
+  signal backgroundRequested()
+  // Google's hub (see AnswerView's hub): the `answer` keybinding with
+  // nothing under way.
+  signal hubRequested()
+  readonly property bool hasHub: provider && provider.cli === "google"
   // Pictures pasted into the launcher's search go with the question: only
   // to Google (see SearchField's takesImages).
   readonly property bool takesPictures: provider && provider.cli === "google"
+  function openHub() {
+    hubRequested()
+    host.view = "answer"
+  }
   // The answer's state (set by AnswerView): "working", "done", or "" (none).
   property string answerState: ""
   halo: host.view === "answer" ? "" : answerState

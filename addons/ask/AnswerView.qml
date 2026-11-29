@@ -119,7 +119,8 @@ Item {
   // (Its bubble's top: a later message's row has some room above it,
   // apart from the turn before.)
   readonly property real askedGap: host.theme.px(18)
-  // (The first message: the list's top, no room above it.)
+  // (The first message, a conversation begun in the hub: the list's top,
+  // no room above it.)
   readonly property real turnTop: !latestAsked ? -1 : turnIndex === 0 ? 0
     : latestAsked.y > 0 ? latestAsked.y + askedGap : -1
   // The view moving by itself (`attached`: from a message sent, an answer
@@ -178,12 +179,16 @@ Item {
   property var threads: []
   readonly property string title: {
     var open = threads.filter(function(t) { return t.current })[0]
-    return open ? open.title : pastTurns.length ? pastTurns[0].asked : question
+    return hub ? greeting : open ? open.title : pastTurns.length ? pastTurns[0].asked : question
   }
   // Waiting for the first answer: the dots alone, at the island's resting
   // height (see thinking); a later one waits under its question.
   readonly property bool waiting: thinking && !inChat
-  readonly property bool inChat: turnIndex > 0
+  // Begun in the hub: a conversation from its first message (the message
+  // up top, Google's dots in a bubble under it, at the usual height), not
+  // the dots alone a search waits with.
+  property bool fromHub: false
+  readonly property bool inChat: turnIndex > 0 || fromHub
 
   // What the model is told, plus facts about this install so answers about
   // the desktop are concrete instead of guesses: where things are
@@ -266,22 +271,91 @@ Item {
   // A search under way or an answer kept in the background (see AskAddon):
   // from its start until it's closed.
   property bool session: false
-  // The open conversation closed (deleted from the menu): its page gone,
-  // the island back at rest.
-  function closeOpen() {
+  // Google's hub: no conversation yet, a greeting and the box to ask in
+  // (the `answer` keybinding with nothing under way, New conversation, the
+  // open conversation deleted). What's sent there starts one.
+  property bool hub: false
+  // Closed by the `answer` keybinding: kept in the background, done or not
+  // (see AskAddon), till opened again or its time's up.
+  property bool keepClosed: false
+  readonly property string firstName: {
+    var who = ask.account
+    return who && who.name ? String(who.name).trim().split(/\s+/)[0] : ""
+  }
+  // Its greeting, one of a few, picked each time it opens (by name, the
+  // account's first, where one's known).
+  property string greeting: ""
+  function pickGreeting() {
+    var n = firstName
+    var lines = [
+      "Where should we begin?",
+      "Ready when you are.",
+      "What's on your mind?",
+      "Ask away, I'm all ears.",
+      "What are we curious about today?",
+      "Got a question? I've got tabs.",
+      "Let's go down a rabbit hole.",
+      "Hit me with your best question.",
+      "What shall we figure out?",
+      "Curiosity loaded. Ask away.",
+      "May the search be with you.",
+      "To infinity and beyond… what?",
+      "Elementary, my dear… what?",
+      "Shall we Google it together?",
+      "One question to rule them all?",
+      "What's the quest today?",
+      "Press start to ask.",
+      "Achievement unlocked: curiosity.",
+      "Loading… your next big question.",
+      "Ask me anything. Well, almost.",
+      "The answer might be 42. Ask anyway.",
+      "Let's make today a little smarter.",
+      "Wonder something out loud.",
+      "What's the plot twist today?",
+      "Brain fuel, coming right up.",
+      "Your sidekick is ready.",
+      "Let's solve a mystery.",
+      "Pick a topic, any topic.",
+      "Feeling curious? Same.",
+      "What would you like to know?"
+    ].concat(n ? [
+      "How can I help, " + n + "?",
+      "Hi, " + n + "! What's on your mind?",
+      "What are we looking into, " + n + "?",
+      "Welcome back, " + n + ".",
+      "Hey " + n + ", what's the quest?",
+      "Good to see you, " + n + ".",
+      "Ready, Player " + n + "?",
+      n + ", let's go on an adventure.",
+      "What's cooking, " + n + "?",
+      "At your service, " + n + ".",
+      "The floor is yours, " + n + ".",
+      "Your move, " + n + ".",
+      "Hey " + n + ", ask me something fun.",
+      "Ahoy, " + n + "! Where to?",
+      "Hello there, " + n + "."
+    ] : ["How can I help?", "Hello there.", "Your move."])
+    var next = greeting
+    while (next === greeting && lines.length > 1) next = lines[Math.floor(Math.random() * lines.length)]
+    greeting = next
+  }
+  function enterHub() {
+    pickGreeting()
     var sending = forgetQueue.length && runner.running && pageOpen
     dismiss()
     clear()
     pageOpen = false
-    host.view = "rest"
+    hub = true
     // A deletion the page was doing, gone with it: done anew on its own.
     if (sending && !forgetJob.running) tellForget(forgetQueue[0])
+    if (active) Qt.callLater(function() { replyField.forceActiveFocus() })
   }
   onActiveChanged: {
     if (active) {
       // Opened with nothing under way (from the command line, say): searched
       // here.
-      if (!session) start(ask.question)
+      if (hub) {}
+      else if (!session) start(ask.question)
       else attach()
       Qt.callLater(function() { if (answer.google) replyField.forceActiveFocus(); else answer.forceActiveFocus() })
     } else {
@@ -290,13 +364,21 @@ Item {
       // Closed (Esc, a click outside, another view) while it's still coming:
       // it goes to the background (see AskAddon), to wait there till it's
       // opened; closed once it's in, it goes.
-      if (!busy) dismiss()
+      // (The hub stays the hub as it closes, so nothing changes shape on
+      // the way out; what opens next says what it is: see start, enterHub.)
+      if (!busy && !keepClosed) dismiss()
+      keepClosed = false
     }
   }
   Connections {
     target: answer.ask
     function onSearchRequested() { answer.start(answer.ask.question) }
-    function onEscapeRequested() { if (answer.active) answer.pressEscape() }
+    function onHubRequested() { answer.enterHub() }
+    function onBackgroundRequested() {
+      if (!answer.active) return
+      answer.keepClosed = !answer.hub
+      answer.host.view = "rest"
+    }
   }
   // Esc: a large image closes first, then the answer.
   function pressEscape() {
@@ -369,6 +451,8 @@ Item {
     scroller.glideTo(to)
   }
   function start(q) {
+    var wasHub = hub
+    hub = false
     searchedAs = ask.account ? ask.account.index : -1
     question = String(q || "").trim()
     clear()
@@ -379,6 +463,8 @@ Item {
     ask.answerState = "working"
     clearFiles()
     launch()
+    fromHub = wasHub
+    if (fromHub) compose()
     // The answer followed down as it's written out (see attached).
     attach()
   }
@@ -403,7 +489,7 @@ Item {
     reply(words)
   }
   // A reply (the reply box's), asked on in the conversation; the page gone
-  // (it ended: an error), asked as a new question.
+  // (it ended: an error; or the hub), asked as a new question.
   function reply(words) {
     words = String(words || "").trim()
     if (!words || busy || !written) return
@@ -498,8 +584,12 @@ Item {
   // once.
   property int lastOpened: -1
   function clear() {
+    // (Out of the hub: whatever clears it starts something else, a search,
+    // a conversation opened from the menu; enterHub sets it after.)
+    hub = false
     pastTurns = []
     lastOpened = -1
+    fromHub = false
     threadsEnded = false
     asked = ""
     searchUrl = ""
@@ -939,7 +1029,7 @@ Item {
   // On their way (more of them, or the first: the search's page still
   // coming), for the menu's dots.
   readonly property bool threadsComing: threadsLoading
-    || (!threads.length && google && ask.signedIn && session && !pageOpen)
+    || (!threads.length && google && ask.signedIn && session && !pageOpen && !hub)
   function moreThreads() {
     if (threadsLoading || !moreThreadsThere || !google || !ask.signedIn) return
     var count = String(threads.length + 20)
@@ -969,9 +1059,9 @@ Item {
     forgetting = marks
     threads = threads.filter(function(t) { return t.id !== id })
     forgetQueue = forgetQueue.concat([id])
-    // The open one: closed (its page with it), the deletion done on its
-    // own.
-    if (wasOpen) closeOpen()
+    // The open one: off to the hub (its page closed), the deletion done on
+    // its own.
+    if (wasOpen) enterHub()
     if (forgetQueue.length === 1 && !forgetJob.running) tellForget(id)
   }
   function tellForget(id) {
@@ -1037,8 +1127,8 @@ Item {
       }
     }
   }
-  // The menu opened with no list, no page of Google's open to tell it:
-  // fetched on its own.
+  // The menu opened with no list, no page of Google's open to tell it (the
+  // hub): fetched on its own.
   Connections {
     target: conversationMenu
     function onMenuOpenChanged() {
@@ -1307,7 +1397,9 @@ Item {
   readonly property bool thinking: busy && !text && !error && !generating && !streaming
   // While it thinks, the island at its resting height, only wider; then wide
   // enough for the answer.
-  readonly property int surfaceWidth: waiting ? 220 : google ? 860 : 580
+  // (The hub a fifth narrower than a conversation: it widens into one as
+  // its first message goes.)
+  readonly property int surfaceWidth: waiting ? 220 : hub ? 688 : google ? 860 : 580
   // (Its reply box growing and shrinking: the island follows softly.)
   readonly property bool surfaceCalm: google && !waiting
   readonly property int surfacePadding: waiting ? 0 : 28
@@ -1342,13 +1434,14 @@ Item {
       Text {
         Layout.fillWidth: true
         horizontalAlignment: Text.AlignHCenter
+        // (The hub's greeting here too, larger: see hubTop.)
         text: answer.title
         elide: Text.ElideRight
         maximumLineCount: 1
         color: answer.host.theme.text
         font.family: answer.host.theme.textFontFamily
-        font.pixelSize: answer.host.theme.size.body
-        font.weight: Font.DemiBold
+        font.pixelSize: answer.hub ? answer.host.theme.size.title2 : answer.host.theme.size.body
+        font.weight: answer.hub ? Font.Normal : Font.DemiBold
         // (Only while open: opening, it's the new one at once, not the
         // last one first.)
         Behavior on text { enabled: answer.active; SequentialAnimation {
@@ -1359,6 +1452,16 @@ Item {
         id: titleFade
       }
       AccountButton { id: accountButton; answer: answerView }
+    }
+
+    // The hub's room for its greeting and ways to begin (see hubTop, over
+    // it): gone at once as its first message goes, the conversation taking
+    // its place while they fade where they were.
+    Item {
+      id: hubSpace
+      visible: answer.hub
+      Layout.fillWidth: true
+      Layout.preferredHeight: hubTop.implicitHeight
     }
 
     // Thinking, for the first answer (searching, Google's check, a
@@ -1390,7 +1493,8 @@ Item {
         restAlpha: answer.google ? 0.22 : 0.4
       }
       opacity: answer.waiting ? 0 : 1
-      visible: opacity > 0.01
+      // (Nothing to show in the hub.)
+      visible: opacity > 0.01 && !answer.hub
       Behavior on opacity { id: opacityMotion; MotionAnimation { theme: answer.host.theme; pace: towards(opacityMotion.targetValue, answer.waiting ? "exit" : "fade"); curve: "fade" } }
       Layout.fillWidth: true
       // (The list's height where its last item lies, after the rows shown:
@@ -2082,7 +2186,7 @@ Item {
       readonly property bool held: answer.blocked || answer.needsSignin
       // Not while an answer comes in, nor while it's still being written
       // out.
-      readonly property bool waitsForAnswer: answer.busy || !answer.written
+      readonly property bool waitsForAnswer: !answer.hub && (answer.busy || !answer.written)
       readonly property bool sendable: replyField.text.trim() !== "" && !waitsForAnswer && !held
       readonly property real pad: 8
       readonly property real button: 34
@@ -2097,7 +2201,7 @@ Item {
       // at its middle (see the scroller's `under`), as a chat's box.
       // (The column's own spacing undone too: the answer goes on under the
       // whole box.)
-      Layout.topMargin: -scroller.under - layout.spacing
+      Layout.topMargin: answer.hub ? 0 : -scroller.under - layout.spacing
       z: 5
       Layout.preferredHeight: tall ? 14 + textHeight + 6 + button + pad : button + 2 * pad
       Behavior on Layout.preferredHeight { MotionAnimation { theme: answer.host.theme; pace: "morph"; curve: "morph" } }
@@ -2170,7 +2274,7 @@ Item {
           Text {
             visible: replyField.text === ""
             text: replyBar.held ? (answer.blocked ? "Verify to keep going" : "Sign in to keep going")
-              : replyBar.waitsForAnswer ? "Google is answering…" : "Reply to Google"
+              : replyBar.waitsForAnswer ? "Google is answering…" : answer.hub ? "Ask anything" : "Reply to Google"
             color: answer.host.theme.placeholder
             font: replyField.font
           }
@@ -2202,6 +2306,77 @@ Item {
           anchors.fill: parent
           cursorShape: replyBar.sendable ? Qt.PointingHandCursor : Qt.ArrowCursor
           onClicked: answer.sendReply()
+        }
+      }
+    }
+  }
+
+  // The hub's ways to begin, a row under its greeting (the header's title:
+  // see answer.title), each putting its start in the box, to be finished
+  // there; over hubSpace, fading out where they are as the hub's first
+  // message goes, not moving.
+  Column {
+    id: hubTop
+    // (Under the layout: the menus opening down from its header go over it.)
+    z: -1
+    x: layout.x
+    y: layout.y + answerHeader.y + answerHeader.height + layout.spacing
+    width: layout.width
+    topPadding: 10
+    bottomPadding: 14
+    opacity: answer.hub ? 1 : 0
+    Behavior on opacity { MotionAnimation { theme: answer.host.theme; pace: "standard"; curve: "fade" } }
+    visible: opacity > 0.01
+    Row {
+      anchors.horizontalCenter: parent.horizontalCenter
+      spacing: 8
+      Repeater {
+        model: [
+          { glyph: "󰋩", label: "Create an image", start: "Create an image of " },
+          { glyph: "󰘥", label: "Make a quiz", start: "Make a quiz about " },
+          { glyph: "󰌵", label: "Explain", start: "Explain " },
+          { glyph: "󰍎", label: "Find a place", start: "Find a place " }
+        ]
+        delegate: Rectangle {
+          id: way
+          required property var modelData
+          width: wayRow.implicitWidth + 28
+          height: 34
+          radius: 17
+          color: answer.host.theme.fill(wayMouse.containsMouse ? "strong" : "raised")
+          Behavior on color { MotionColorAnimation { theme: answer.host.theme } }
+          scale: wayMouse.pressed ? 0.96 : 1
+          Behavior on scale { id: wayScale; MotionAnimation { theme: answer.host.theme; pace: towards(wayScale.targetValue, wayMouse.pressed ? "press" : "standard") } }
+          Row {
+            id: wayRow
+            anchors.centerIn: parent
+            spacing: 8
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              text: way.modelData.glyph
+              color: answer.host.theme.secondary
+              font.family: answer.host.theme.fontFamily
+              font.pixelSize: answer.host.theme.px(15)
+            }
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              text: way.modelData.label
+              color: answer.host.theme.text
+              font.family: answer.host.theme.textFontFamily
+              font.pixelSize: answer.host.theme.size.callout
+            }
+          }
+          MouseArea {
+            id: wayMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: {
+              replyField.text = way.modelData.start
+              replyField.cursorPosition = replyField.text.length
+              replyField.forceActiveFocus()
+            }
+          }
         }
       }
     }

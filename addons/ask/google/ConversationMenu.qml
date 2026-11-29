@@ -3,8 +3,9 @@ import Quickshell.Widgets
 import "../../../components"
 
 // The conversations, top left of Google's answer, as the account's photo is
-// top right (see AccountButton): a round button that opens a menu of Open
-// in Google, and the conversations Google keeps for the account (its latest ten, the open one
+// top right (see AccountButton): a round button that opens a menu of New
+// conversation (the hub: see AnswerView's hub), Open in Google, and the
+// conversations Google keeps for the account (its latest ten, the open one
 // marked; see overview.js threads), one of which opens whole in the island,
 // to go on with (see AnswerView's openThread). It opens and closes as the
 // account menu does, on the island's springs.
@@ -104,6 +105,7 @@ Item {
         width: parent.width - 12
         Repeater {
           model: [
+            { glyph: "󰐕", label: "New conversation", act: "new" },
             { glyph: "󰏌", label: "Open in Google", act: "open" }
           ]
           delegate: Rectangle {
@@ -137,7 +139,8 @@ Item {
               cursorShape: Qt.PointingHandCursor
               onClicked: {
                 conversations.menuOpen = false
-                conversations.answer.openUrl(conversations.answer.searchUrl)
+                if (action.modelData.act === "new") conversations.answer.enterHub()
+                else conversations.answer.openUrl(conversations.answer.searchUrl)
               }
             }
           }
