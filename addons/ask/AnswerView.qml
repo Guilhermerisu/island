@@ -63,9 +63,10 @@ Item {
   property var previewedFile: null
   // The answer is an image Google made (or is making).
   readonly property bool madeImage: blocks.some(function(b) { return b.kind === "generated" || b.kind === "making" })
-  // A file Google made (see google/FileCard): made for this asking, not a
+  // A file Google made (see google/FileCard), or tried to: the code it ran
+  // for it, folded (see google/CodeCard). Made for this asking, not a
   // search to open in Google.
-  readonly property bool madeFile: blocks.some(function(b) { return b.kind === "file" })
+  readonly property bool madeFile: blocks.some(function(b) { return b.kind === "file" || (b.kind === "code" && b.folded) })
   // A notice rather than an answer (a limit's note, a sign-in, Google's
   // check, an error, no answer): shown clean, without the answer's close.
   readonly property bool notice: needsSignin || blocked || error !== "" || generating || brief

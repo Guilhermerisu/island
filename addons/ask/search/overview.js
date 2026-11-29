@@ -581,7 +581,28 @@
     }
     if (n.hasAttribute("data-ignore-copy")) { quizzesIn(n); return }         // labels, buttons, rows
     // A code card: language label, the code, and a disclaimer.
-    const pres = n.tagName === "PRE" ? [n] : [...n.querySelectorAll("pre")];
+    // Code Google keeps folded away (the code it ran to make a file),
+    // behind its "Show code": a small box with that button showing and the
+    // code hidden in it. Read folded (the island has its own button).
+    const hidden = n.tagName === "PRE" ? [] : [...n.querySelectorAll("pre")];
+    // (Little showing in it: the button's box, not the answer around it.)
+    if (hidden.length === 1 && !hidden[0].checkVisibility() && n.innerText.trim().length < 60) {
+      const buttons = [...n.querySelectorAll("button")];
+      const show = buttons.find(b => b.checkVisibility() && b.innerText.trim());
+      if (show) {
+        const pre = hidden[0];
+        // (Its hidden card: the code's widest box without the button.)
+        let card = pre;
+        while (card.parentElement && card.parentElement !== n && !card.parentElement.contains(show)) card = card.parentElement;
+        const extra = card.textContent.replace(pre.textContent, "").split(/\n|\s{2,}/).map(x => x.trim()).filter(Boolean);
+        push({ kind: "code", folded: true,
+               lang: extra.find(x => /^[\w+#./-]{1,15}$/.test(x) && /\w/.test(x)) || "",
+               text: pre.textContent.replace(/\n+$/, ""), rich: codeColors(pre) });
+        return;
+      }
+    }
+    // (Only code that shows: folded code is read above.)
+    const pres = n.tagName === "PRE" ? [n] : [...n.querySelectorAll("pre")].filter(p => p.checkVisibility());
     if (pres.length === 1 && !n.querySelector("li, [role=heading]")) {
       const pre = pres[0];
       const extra = n.innerText.replace(pre.innerText, "").split("\n").map(x => x.trim()).filter(Boolean);
@@ -708,6 +729,10 @@
   // Trailing UI words ("Ask about", "+5", "Show more").
   while (isText(blocks[blocks.length - 1]) && blocks[blocks.length - 1].text.length < 30 && !/[.!?:)]$/.test(blocks[blocks.length - 1].text)) blocks.pop();
 
+  // (Code Google folded away comes after its last words: set aside while
+  // they're tidied, back at the end after.)
+  const folded = blocks.filter(b => b.kind === "code" && b.folded);
+  for (let k = blocks.length - 1; k >= 0; k--) if (blocks[k].kind === "code" && blocks[k].folded) blocks.splice(k, 1);
   const untrimmed = blocks.slice();
   // This isn't a chat: Google's invitation to keep chatting goes. It's the
   // trailing run of text and list items with no sources, from its first
@@ -742,6 +767,7 @@
   const substantive = blocks.some(b => !/^(text|heading|item|quote)$/.test(b.kind) || (b.cites || []).length)
     || blocks.reduce((n, b) => n + (b.text || "").length, 0) >= 300;
   if (!substantive) blocks.splice(0, blocks.length, ...untrimmed);
+  blocks.push(...folded);
 
   const answer = blocks.filter(b => !/^(text|heading|item|quote|math)$/.test(b.kind) || b.kind === "math" || (b.text.length > 1 && !/^\+\d+$/.test(b.text)));
 
