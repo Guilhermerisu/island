@@ -85,7 +85,7 @@ Rectangle {
       // (Shown in the island if it can be, else in the user's own app: see
       // AnswerView's openFile.)
       visible: card.kept
-      label: card.preview ? "Preview" : "Open"
+      label: card.preview || card.type === "pdf" ? "Preview" : "Open"
       onClicked: card.answer.openFile(card.file)
     }
     FileDownloadButton {

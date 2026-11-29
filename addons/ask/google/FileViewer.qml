@@ -7,9 +7,11 @@ import "../../../components"
 // A file (one Google made, one attached), previewed over everything on the
 // screen (as ImageViewer shows a picture): the screen dimmed, a sheet with
 // its name, zoom, Download and Close on top, and under them what it holds,
-// scrolling (see search/overview.py's file_preview): a document's pages, a
-// table's rows, a text's lines, a picture. Esc, Close or a click outside
-// closes it.
+// scrolling (see search/overview.py's file_preview): a table's rows, a
+// text's lines, a picture; a PDF drawn natively (see NativePdf: every page,
+// its text to select, copy and search), else its first pages as pictures,
+// else (neither there) opened in the user's own app for it. Esc, Close or a
+// click outside closes it.
 PanelWindow {
   id: viewer
   required property var answer
@@ -19,6 +21,12 @@ PanelWindow {
   readonly property var theme: answer.host.theme
   readonly property var preview: file && file.preview ? file.preview : null
   readonly property string kind: preview ? preview.kind : ""
+  readonly property bool isPdf: !!file && (String(file.type || "").toLowerCase() === "pdf" || /\.pdf$/i.test(String(file.path || "")))
+  // QtPdf there and the PDF read: drawn natively.
+  property bool nativeFailed: false
+  readonly property bool drawnNative: isPdf && !nativeFailed && nativePdf.status === Loader.Ready && !!nativePdf.item
+  // Neither natively nor as pictures: to the user's own app.
+  onNativeFailedChanged: if (nativeFailed && kind !== "pages") { answer.openOutside(file.path); dismissed() }
   // How large it's shown (1: the pages at the sheet's width), in steps.
   property real zoom: 1
   // The content's margin from the sheet's edges: a scrollbar's lane.
@@ -41,10 +49,13 @@ PanelWindow {
     anchors.fill: parent
     focus: true
     Keys.onEscapePressed: viewer.dismissed()
-    // Ctrl and +, - or 0: larger, smaller, as it was.
+    // Ctrl and +, - or 0: larger, smaller, as it was; a native PDF's Ctrl+F
+    // (its search), Ctrl+C (its selected text).
     Keys.onPressed: function(e) {
       if (!(e.modifiers & Qt.ControlModifier)) return
-      if (e.key === Qt.Key_Plus || e.key === Qt.Key_Equal) viewer.zoomBy(1)
+      if (viewer.drawnNative && e.key === Qt.Key_F) { searchField.forceActiveFocus(); searchField.selectAll() }
+      else if (viewer.drawnNative && e.key === Qt.Key_C) nativePdf.item.copySelection()
+      else if (e.key === Qt.Key_Plus || e.key === Qt.Key_Equal) viewer.zoomBy(1)
       else if (e.key === Qt.Key_Minus) viewer.zoomBy(-1)
       else if (e.key === Qt.Key_0) viewer.zoom = 1
       else return
@@ -127,6 +138,56 @@ PanelWindow {
           anchors.rightMargin: 14
           anchors.verticalCenter: parent.verticalCenter
           spacing: 4
+          // A native PDF's search: Enter, the next match; Shift+Enter, the
+          // one before.
+          Rectangle {
+            visible: viewer.drawnNative
+            anchors.verticalCenter: parent.verticalCenter
+            width: 180
+            height: 32
+            radius: 16
+            color: viewer.theme.fill(searchField.activeFocus ? "strong" : "raised")
+            Behavior on color { MotionColorAnimation { theme: viewer.theme } }
+            Text {
+              id: searchMark
+              x: 10
+              anchors.verticalCenter: parent.verticalCenter
+              text: "󰍉"
+              color: viewer.theme.secondary
+              font.family: viewer.theme.fontFamily
+              font.pixelSize: viewer.theme.px(14)
+            }
+            TextInput {
+              id: searchField
+              anchors.left: searchMark.right
+              anchors.leftMargin: 6
+              anchors.right: parent.right
+              anchors.rightMargin: 12
+              anchors.verticalCenter: parent.verticalCenter
+              clip: true
+              color: viewer.theme.text
+              font.family: viewer.theme.textFontFamily
+              font.pixelSize: viewer.theme.size.footnote
+              selectByMouse: true
+              Keys.onReturnPressed: function(e) { if (!viewer.drawnNative) return; if (e.modifiers & Qt.ShiftModifier) nativePdf.item.searchBack(); else nativePdf.item.searchNext() }
+              Keys.onEscapePressed: { text = ""; stage.forceActiveFocus() }
+              // How many it found ("2/5"), at its end.
+              Text {
+                visible: !!searchField.text && viewer.drawnNative
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                text: !visible ? "" : nativePdf.item.matches ? (Math.max(0, nativePdf.item.match) + 1) + "/" + nativePdf.item.matches : "0"
+                color: viewer.theme.secondary
+                font: searchField.font
+              }
+              Text {
+                visible: !searchField.text
+                text: "Search"
+                color: viewer.theme.placeholder
+                font: searchField.font
+              }
+            }
+          }
           // Zoom: smaller, how large (a click: as it was), larger.
           IconButton {
             answer: viewer.answer
@@ -171,8 +232,33 @@ PanelWindow {
         }
       }
 
+      // A PDF, drawn natively (see NativePdf), where the pages would be.
+      Loader {
+        id: nativePdf
+        clip: true
+        anchors.top: header.bottom
+        anchors.topMargin: 8
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 8
+        active: viewer.isPdf && !viewer.nativeFailed
+        source: "NativePdf.qml"
+        onStatusChanged: if (status === Loader.Error) viewer.nativeFailed = true
+        onLoaded: {
+          item.path = Qt.binding(function() { return viewer.file ? viewer.file.path || "" : "" })
+          item.zoom = Qt.binding(function() { return viewer.zoom })
+          item.search = Qt.binding(function() { return searchField.text })
+        }
+        Connections {
+          target: nativePdf.item
+          function onFailed() { viewer.nativeFailed = true }
+          function onZoomStep(step) { viewer.zoomBy(step) }
+        }
+      }
       Flickable {
         id: flick
+        visible: !viewer.drawnNative
         // Inset alike on every side (what scrolls out goes at a margin, not
         // at the edge): the scrollbars' lanes on the right and the bottom,
         // their width kept on the left and the top.
@@ -318,6 +404,7 @@ PanelWindow {
         anchors.rightMargin: 6
         anchors.bottom: flick.bottom
         width: viewer.inset - 6
+        visible: !viewer.drawnNative
         OverlayScrollbar { flickable: flick; theme: viewer.theme; alwaysShown: true }
       }
       Item {
@@ -330,7 +417,7 @@ PanelWindow {
         anchors.bottomMargin: 6
         // (There even without its bar: the margin stays alike.)
         height: viewer.inset - 6
-        visible: needed
+        visible: needed && !viewer.drawnNative
         Rectangle {
           readonly property bool engaged: laneMouse.containsMouse || laneMouse.pressed
           x: 2 + (parent.width - 4 - width) * (flick.contentX / Math.max(1, flick.contentWidth - flick.width))
@@ -385,7 +472,7 @@ PanelWindow {
 
       // Which page is in view: "2 / 5", floating at the bottom.
       Rectangle {
-        visible: viewer.kind === "pages" && viewer.preview.pages.length > 0
+        visible: viewer.drawnNative ? nativePdf.item.pageCount > 0 : viewer.kind === "pages" && viewer.preview.pages.length > 0
         anchors.horizontalCenter: flick.horizontalCenter
         anchors.bottom: flick.bottom
         anchors.bottomMargin: 16
@@ -396,7 +483,8 @@ PanelWindow {
         Text {
           id: pageLabel
           anchors.centerIn: parent
-          text: visible ? flick.page + " / " + Math.max(viewer.preview.count, viewer.preview.pages.length) : ""
+          text: !visible ? "" : viewer.drawnNative ? (nativePdf.item.currentPage + 1) + " / " + nativePdf.item.pageCount
+            : flick.page + " / " + Math.max(viewer.preview.count, viewer.preview.pages.length)
           color: viewer.theme.text
           font.family: viewer.theme.textFontFamily
           font.pixelSize: viewer.theme.size.footnote

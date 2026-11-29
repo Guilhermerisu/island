@@ -1313,7 +1313,7 @@ Item {
       previewJob.running = true
       return
     }
-    if (file.preview) previewedFile = file
+    if (file.preview || String(file.type || "").toLowerCase() === "pdf") previewedFile = file
     else openOutside(file.path)
   }
   Process {
@@ -1324,7 +1324,9 @@ Item {
         try { got = JSON.parse(String(text || "").trim().split("\n").pop()) } catch (e) {}
         if (!got) return
         got.attached = true
-        if (got.preview) answer.previewedFile = got
+        // (A PDF goes to the viewer even without pictures of its pages: it
+        // draws it natively, or else hands it on: see FileViewer.)
+        if (got.preview || got.type === "pdf") answer.previewedFile = got
         else answer.openOutside(got.path)
       }
     }
