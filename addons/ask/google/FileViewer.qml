@@ -4,11 +4,12 @@ import Quickshell.Wayland
 import Quickshell.Widgets
 import "../../../components"
 
-// A file Google made, previewed over everything on the screen (as
-// ImageViewer shows a picture): the screen dimmed, a sheet with its name,
-// zoom, Download and Close on top, and under them what it holds, scrolling
-// (see search/overview.py's file_preview): a document's pages, a table's
-// rows, a text's lines, a picture. Esc, Close or a click outside closes it.
+// A file (one Google made, one attached), previewed over everything on the
+// screen (as ImageViewer shows a picture): the screen dimmed, a sheet with
+// its name, zoom, Download and Close on top, and under them what it holds,
+// scrolling (see search/overview.py's file_preview): a document's pages, a
+// table's rows, a text's lines, a picture. Esc, Close or a click outside
+// closes it.
 PanelWindow {
   id: viewer
   required property var answer
@@ -153,7 +154,8 @@ PanelWindow {
             onClicked: viewer.zoomBy(1)
           }
           Rectangle { width: 1; height: 20; anchors.verticalCenter: parent.verticalCenter; color: viewer.theme.fill("strong") }
-          FileDownloadButton { answer: viewer.answer; file: viewer.file }
+          // (Not for a file of the user's own, attached.)
+          FileDownloadButton { visible: !!viewer.file && !viewer.file.attached; answer: viewer.answer; file: viewer.file }
           IconButton {
             answer: viewer.answer
             glyph: "󰅖"

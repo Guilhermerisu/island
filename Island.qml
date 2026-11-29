@@ -489,7 +489,11 @@ Item {
   property var trayMenuFor: null
   readonly property string hoverMode: settings.hoverStyle || "none"
 
+  // Held where it is (a view waiting on something outside the island: Ask's
+  // file chooser): no keybinding or command moves it meanwhile.
+  property bool viewHeld: false
   function toggleView(name) {
+    if (viewHeld) return view
     view = view === name ? "rest" : name
     return view
   }
@@ -498,11 +502,12 @@ Item {
     target: "guilhermerisu.island"
     function show(name: string): string {
       // A view that isn't there (a disabled addon's) leaves the island alone.
-      if (!root.surfaceOpenFor(name)) return root.view
+      if (!root.surfaceOpenFor(name) || root.viewHeld) return root.view
       if (name === "menu") root.menuRoute = "root"
       return root.toggleView(name)
     }
     function openMenu(route: string): string {
+      if (root.viewHeld) return root.view
       root.menuRoute = String(route || "root")
       root.view = "menu"
       return root.view
@@ -510,6 +515,7 @@ Item {
     // An addon's pane in Settings (System Stats, Agents, Displays); again, while it's
     // showing, closes Settings (see SettingsView).
     function addonSettings(id: string): string {
+      if (root.viewHeld) return root.view
       var addon = root.addons.root(id)
       var pages = addon ? addon.settingsPages || [] : []
       if (!pages.length) return root.view
@@ -520,6 +526,7 @@ Item {
     }
     // Settings at one of its panes, by name ("Appearance", "Notifications").
     function settings(page: string): string {
+      if (root.viewHeld) return root.view
       if (root.view === "settings") root.settingsPage = page
       else root.openSettings(page)
       return root.view
@@ -535,7 +542,7 @@ Item {
     // closed by it: the hub, empty, just closes).
     function answer(): string {
       var ask = root.addons.root("ask")
-      if (!ask) return root.view
+      if (!ask || root.viewHeld) return root.view
       if (root.view === "answer") ask.backgroundRequested()
       else if (ask.answerState) root.view = "answer"
       else if (ask.hasHub) ask.openHub()
@@ -543,7 +550,7 @@ Item {
     }
     function ask(question: string): string {
       var ask = root.addons.root("ask")
-      if (ask) ask.ask(question)
+      if (ask && !root.viewHeld) ask.ask(question)
       return root.view
     }
     // From services/update.sh, when the update couldn't go ahead.
@@ -557,10 +564,12 @@ Item {
       return "installing"
     }
     function showHistory(): string {
+      if (root.viewHeld) return root.view
       root.view = "controls"
       return root.view
     }
     function close(): string {
+      if (root.viewHeld) return root.view
       root.view = "rest"
       return "rest"
     }

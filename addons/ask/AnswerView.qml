@@ -183,7 +183,13 @@ Item {
   }
   // Waiting for the first answer: the dots alone, at the island's resting
   // height (see thinking); a later one waits under its question.
-  readonly property bool waiting: thinking && !inChat
+  // (Files being chosen in the system's chooser: the island down to the
+  // dots too, out of its way, still there, till it closes: see pickFiles.)
+  readonly property bool waiting: (thinking && !inChat) || elsewhere
+  property bool elsewhere: false
+  // (Held open meanwhile: no keybinding closes it or moves it to the
+  // background; only the chooser closing ends it.)
+  Binding { target: answer.host; property: "viewHeld"; value: answer.elsewhere }
   // Begun in the hub: a conversation from its first message (the message
   // up top, Google's dots in a bubble under it, at the usual height), not
   // the dots alone a search waits with.
@@ -485,30 +491,93 @@ Item {
   function sendReply() {
     if (!replyBar.sendable) return
     var words = replyField.text
+    var pictures = replyImages
     replyField.text = ""
-    reply(words)
+    replyImages = []
+    reply(words, pictures)
   }
+  // Pictures pasted into the reply box (Ctrl+V, 10 at most), sent with its
+  // words (see overview.py's reply).
+  property var replyImages: []
+  Process {
+    id: replyPaste
+    command: ["sh", "-c", 'd="${XDG_RUNTIME_DIR:-/tmp}/island-images"; mkdir -p "$d"; find "$d" -type f -mmin +60 -delete; '
+      + 't=$(wl-paste --list-types 2>/dev/null | grep -m1 "^image/"); [ -n "$t" ] || exit 1; '
+      + 'f="$d/$(date +%s%N).${t#image/}"; wl-paste -n -t "$t" > "$f" && [ -s "$f" ] && echo "$f"']
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var path = String(text || "").trim()
+        if (path && answer.replyImages.length < 10) answer.replyImages = answer.replyImages.concat([path])
+      }
+    }
+  }
+  // Files attached from the user's own file chooser (the system's, through
+  // its portal: whichever they have), from the reply box's clip: pictures
+  // and PDFs, with the pasted ones, 10 at most. Meanwhile the island stays
+  // open, down to the dots (no window goes over it), the keyboard let go;
+  // the chooser floated, larger, in the screen's middle (see chooserFit).
+  function pickFiles() {
+    if (filePicker.running || replyImages.length >= 10) return
+    elsewhere = true
+    handOver(true)
+    filePicker.command = ["env", "GTK_USE_PORTAL=1", "python3", ask.overviewScript.replace(/overview\.py$/, "pick.py"), String(10 - replyImages.length)]
+    filePicker.running = true
+    chooserFit.running = true
+  }
+  // The chooser's window (by its title, whichever the user's chooser is),
+  // once it shows: floated, 1100×720 (less on a small screen), centred.
+  Process {
+    id: chooserFit
+    command: ["sh", "-c", 'for i in $(seq 50); do hyprctl clients -j | grep -q \'"title": "Attach files"\' && break; sleep 0.1; done; '
+      + 'w="title:^(Attach files)$"; '
+      + 'hyprctl dispatch "hl.dsp.window.float({ action = \\"on\\", window = \\"$w\\" })" >/dev/null; '
+      + 'hyprctl dispatch "hl.dsp.window.resize({ x = 1100, y = 720, relative = false, window = \\"$w\\" })" >/dev/null; '
+      + 'hyprctl dispatch "hl.dsp.window.center({ window = \\"$w\\" })" >/dev/null']
+  }
+  Process {
+    id: filePicker
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var picked = []
+        try { picked = JSON.parse(String(text || "[]")) } catch (e) {}
+        var next = answer.replyImages.slice()
+        picked.forEach(function(p) { if (next.length < 10 && next.indexOf(p) < 0) next.push(p) })
+        answer.replyImages = next
+      }
+    }
+    onExited: {
+      answer.elsewhere = false
+      answer.handOver(false)
+      Qt.callLater(function() { replyField.forceActiveFocus() })
+    }
+  }
+  // An attached file that isn't a picture (a PDF, a document).
+  function isDocument(path) { return !/\.(png|jpe?g|webp|gif|heic|heif)$/i.test(String(path || "")) }
+  // The pictures of the turn Google's on (its message's), a later one's.
+  property var askedPictures: []
   // A reply (the reply box's), asked on in the conversation; the page gone
   // (it ended: an error; or the hub), asked as a new question.
-  function reply(words) {
+  function reply(words, pictures) {
     words = String(words || "").trim()
-    if (!words || busy || !written) return
+    pictures = pictures || []
+    if ((!words && !pictures.length) || busy || !written) return
     if (!runner.running) {
       ask.question = words
-      ask.questionImages = []
+      ask.questionImages = pictures
       start(words)
       return
     }
-    goOn(words, "reply " + JSON.stringify(words))
+    goOn(words, "reply " + JSON.stringify(pictures.length ? { text: words, pictures: pictures } : words), pictures)
   }
   // The answer so far goes up into the conversation, the user's message
   // under it (shown at once, the dots under it), and `command` goes to
   // Google's page (see overview.py's read_answer); the next answer comes
   // in as the first did.
   property string lastCommand: ""
-  function goOn(message, command) {
-    pastTurns = pastTurns.concat([{ asked: asked, pictures: turnIndex === 0 ? (ask.questionImages || []).slice() : [],
+  function goOn(message, command, pictures) {
+    pastTurns = pastTurns.concat([{ asked: asked, pictures: turnIndex === 0 ? (ask.questionImages || []).slice() : askedPictures,
                                     blocks: blocks, sources: sources, photos: images, links: links }])
+    askedPictures = pictures || []
     freshTurn()
     settledRows = blockModel.count
     typingAt = Math.max(typingAt, blockModel.count)
@@ -588,6 +657,7 @@ Item {
     // a conversation opened from the menu; enterHub sets it after.)
     hub = false
     pastTurns = []
+    askedPictures = []
     lastOpened = -1
     fromHub = false
     threadsEnded = false
@@ -597,6 +667,7 @@ Item {
     attached = false
     viewGlide.stop()
     replyField.text = ""
+    replyImages = []
     freshTurn()
     blockModel.clear()
     typingAt = 0
@@ -887,7 +958,7 @@ Item {
                                      copy: copyable(t.blocks), turn: k })
     }
     pastTurns.forEach(turn)
-    turn({ asked: asked, pictures: turnIndex === 0 ? ask.questionImages || [] : [], blocks: blocks, photos: images, links: links }, turnIndex)
+    turn({ asked: asked, pictures: turnIndex === 0 ? ask.questionImages || [] : askedPictures, blocks: blocks, photos: images, links: links }, turnIndex)
     // Google's check, a sign-in, a later answer that didn't come: said in
     // Google's place, its button (if it has one) with it.
     if (blocked || needsSignin || turnNote)
@@ -1229,11 +1300,29 @@ Item {
   }
   // A file looked at in the island (a picture in the image viewer; a file
   // it reads, in the file viewer: see overview.py's file_preview). `file`:
-  // one Google made (its preview read already), or a picture's path.
+  // one Google made (its preview read already), or an attached one's path
+  // (previewed now).
   function openFile(file) {
     if (!file) return
-    if (typeof file === "string") { expandedImage = file; return }
+    if (typeof file === "string") {
+      if (!isDocument(file)) { expandedImage = file; return }
+      previewJob.command = ["python3", ask.overviewScript, "--preview", file]
+      previewJob.running = true
+      return
+    }
     if (file.preview) previewedFile = file
+  }
+  Process {
+    id: previewJob
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var got = null
+        try { got = JSON.parse(String(text || "").trim().split("\n").pop()) } catch (e) {}
+        if (!got) return
+        got.attached = true
+        if (got.preview) answer.previewedFile = got
+      }
+    }
   }
   // The files a search fetched (see overview.py's FILES) go with its
   // answer: when it closes, or another search starts.
@@ -1459,7 +1548,7 @@ Item {
     // its place while they fade where they were.
     Item {
       id: hubSpace
-      visible: answer.hub
+      visible: answer.hub && !answer.elsewhere
       Layout.fillWidth: true
       Layout.preferredHeight: hubTop.implicitHeight
     }
@@ -1919,15 +2008,26 @@ Item {
                         id: asked
                         required property string modelData
                         readonly property real tall: answer.host.theme.px(56)
-                        readonly property real shape: askedImage.implicitHeight > 0 ? askedImage.implicitWidth / askedImage.implicitHeight : 1
+                        readonly property bool pdf: answer.isDocument(modelData)
+                        readonly property real shape: pdf ? 1 : askedImage.implicitHeight > 0 ? askedImage.implicitWidth / askedImage.implicitHeight : 1
                         height: tall
                         width: Math.round(tall * shape)
                         radius: answer.host.theme.px(8)
                         color: answer.host.theme.fill("strong")
+                        FileTile {
+                          visible: asked.pdf
+                          anchors.fill: parent
+                          theme: answer.host.theme
+                          path: asked.modelData
+                          readonly property var look: answer.fileLook(String(asked.modelData.split(".").pop()).toLowerCase())
+                          glyph: look.glyph
+                          glyphColor: look.color
+                        }
                         Image {
                           id: askedImage
+                          visible: !asked.pdf
                           anchors.fill: parent
-                          source: "file://" + asked.modelData
+                          source: visible ? "file://" + asked.modelData : ""
                           fillMode: Image.PreserveAspectCrop
                           sourceSize.height: Math.round(asked.tall * 2)
                           asynchronous: true
@@ -2174,7 +2274,8 @@ Item {
     }
 
     // Google: the reply box, to go on with the conversation: a capsule with
-    // Send on its right, in it; a message past a line takes the
+    // the clip (files to attach) on its left and Send on its right, in it;
+    // the files attached over the words; a message past a line takes the
     // box's width, the buttons going under it, and grows it (up into the
     // answer) to `maxLines`, then scrolls in it. Enter sends (Shift+Enter, a
     // new line); it waits while an answer comes in, and is written out.
@@ -2187,14 +2288,19 @@ Item {
       // Not while an answer comes in, nor while it's still being written
       // out.
       readonly property bool waitsForAnswer: !answer.hub && (answer.busy || !answer.written)
-      readonly property bool sendable: replyField.text.trim() !== "" && !waitsForAnswer && !held
+      readonly property bool sendable: (replyField.text.trim() !== "" || answer.replyImages.length > 0) && !waitsForAnswer && !held
+      // Attached files over the words: pictures as square thumbnails, other
+      // files as cards, five to a row (see attachedFlow).
+      readonly property real thumb: 56
+      readonly property real fileCard: Math.floor((width - 28 - 4 * 8) / 5)
+      readonly property real thumbs: answer.replyImages.length ? attachedFlow.implicitHeight + 10 : 0
       readonly property real pad: 8
       readonly property real button: 34
       readonly property int maxLines: 6
       // On one line while it fits between the buttons (measured whole, so
       // the two shapes never trade places back and forth).
-      readonly property real narrow: width - 18 - pad - button - 8
-      readonly property bool tall: replyField.text.indexOf("\n") >= 0 || oneLine.advanceWidth > narrow - 4
+      readonly property real narrow: width - 2 * (pad + button + 8)
+      readonly property bool tall: answer.replyImages.length > 0 || replyField.text.indexOf("\n") >= 0 || oneLine.advanceWidth > narrow - 4
       readonly property real textHeight: Math.min(replyField.contentHeight, maxLines * fieldFont.lineSpacing)
       Layout.fillWidth: true
       // Over the answer's foot: the answer goes on under it, out of sight
@@ -2203,7 +2309,7 @@ Item {
       // whole box.)
       Layout.topMargin: answer.hub ? 0 : -scroller.under - layout.spacing
       z: 5
-      Layout.preferredHeight: tall ? 14 + textHeight + 6 + button + pad : button + 2 * pad
+      Layout.preferredHeight: tall ? 14 + thumbs + textHeight + 6 + button + pad : button + 2 * pad
       Behavior on Layout.preferredHeight { MotionAnimation { theme: answer.host.theme; pace: "morph"; curve: "morph" } }
       radius: tall ? 22 : (button + 2 * pad) / 2
       Behavior on radius { MotionAnimation { theme: answer.host.theme; pace: "morph" } }
@@ -2230,12 +2336,55 @@ Item {
         cursorShape: Qt.IBeamCursor
         onClicked: replyField.forceActiveFocus()
       }
+      // The attached files (pasted, or from the clip), over the words (see
+      // AttachmentThumb: a click opens one, its × takes it out); each comes
+      // in growing, the others moving over as one goes.
+      ListModel { id: pastedModel }
+      Connections {
+        target: answer
+        function onReplyImagesChanged() {
+          var list = answer.replyImages
+          for (var r = pastedModel.count - 1; r >= 0; r--) if (list.indexOf(pastedModel.get(r).path) < 0) pastedModel.remove(r)
+          list.forEach(function(p, i) { if (i >= pastedModel.count || pastedModel.get(i).path !== p) pastedModel.insert(i, { path: p }) })
+        }
+      }
+      Flow {
+        id: attachedFlow
+        x: 14
+        y: 12
+        width: replyBar.width - 28
+        spacing: 8
+        visible: opacity > 0.01
+        opacity: answer.replyImages.length > 0 ? 1 : 0
+        Behavior on opacity { MotionAnimation { theme: answer.host.theme; pace: "standard"; curve: "fade" } }
+        add: Transition {
+          ParallelAnimation {
+            MotionAnimation { theme: answer.host.theme; property: "opacity"; from: 0; to: 1; pace: "standard"; curve: "fade" }
+            MotionAnimation { theme: answer.host.theme; property: "scale"; from: 0.7; to: 1; pace: "standard" }
+          }
+        }
+        move: Transition { MotionAnimation { theme: answer.host.theme; properties: "x,y"; pace: "standard" } }
+        Repeater {
+          model: pastedModel
+          delegate: AttachmentThumb {
+            id: pasted
+            width: pasted.card ? replyBar.fileCard : replyBar.thumb
+            readonly property var look: answer.fileLook(String(path.split(".").pop()).toLowerCase())
+            markGlyph: look.glyph
+            markColor: look.color
+            height: replyBar.thumb
+            theme: answer.host.theme
+            onRemoved: answer.replyImages = answer.replyImages.filter(function(p) { return p !== pasted.path })
+            onOpened: answer.openFile(pasted.path)
+          }
+        }
+      }
       // The text: between the buttons on one line; past it, the box's width
       // over them, scrolling once it's `maxLines` tall.
       Flickable {
         id: fieldView
-        x: 18
-        y: replyBar.tall ? 14 : (replyBar.height - height) / 2
+        x: replyBar.tall ? 18 : replyBar.pad + replyBar.button + 8
+        y: replyBar.tall ? 14 + replyBar.thumbs : (replyBar.height - height) / 2
         width: replyBar.tall ? replyBar.width - 18 - 8 : replyBar.narrow
         height: replyBar.tall ? replyBar.textHeight : fieldFont.lineSpacing
         Behavior on x { MotionAnimation { theme: answer.host.theme; pace: "morph" } }
@@ -2265,6 +2414,13 @@ Item {
           font.family: answer.host.theme.textFontFamily
           font.pixelSize: answer.host.theme.size.title3
           onCursorRectangleChanged: fieldView.show(cursorRectangle)
+          // (A picture pasted: taken alongside; the text paste goes on as
+          // ever.)
+          Keys.onPressed: function(event) {
+            if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_V && !replyPaste.running && answer.google)
+              replyPaste.running = true
+            event.accepted = false
+          }
           // Enter sends; Shift+Enter, a new line.
           Keys.onReturnPressed: function(event) {
             if (event.modifiers & Qt.ShiftModifier) { event.accepted = false; return }
@@ -2279,6 +2435,28 @@ Item {
             font: replyField.font
           }
         }
+      }
+      // The clip, bottom left: files to attach (see pickFiles).
+      Rectangle {
+        x: replyBar.pad
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: replyBar.pad
+        width: replyBar.button
+        height: replyBar.button
+        radius: width / 2
+        color: plusTip.hovered ? answer.host.theme.wellHover : "transparent"
+        Behavior on color { MotionColorAnimation { theme: answer.host.theme } }
+        scale: plusMouse.pressed ? 0.92 : 1
+        Behavior on scale { id: plusScale; MotionAnimation { theme: answer.host.theme; pace: towards(plusScale.targetValue, plusMouse.pressed ? "press" : "standard") } }
+        Text {
+          anchors.centerIn: parent
+          text: "󰏢"
+          color: plusTip.hovered ? answer.host.theme.text : answer.host.theme.secondary
+          font.family: answer.host.theme.fontFamily
+          font.pixelSize: answer.host.theme.px(19)
+        }
+        Tooltip { id: plusTip; theme: answer.host.theme; text: answer.replyImages.length >= 10 ? "10 files at most" : "Attach files" }
+        MouseArea { id: plusMouse; anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: answer.pickFiles() }
       }
       // Send, bottom right.
       Rectangle {
@@ -2324,7 +2502,7 @@ Item {
     width: layout.width
     topPadding: 10
     bottomPadding: 14
-    opacity: answer.hub ? 1 : 0
+    opacity: answer.hub && !answer.elsewhere ? 1 : 0
     Behavior on opacity { MotionAnimation { theme: answer.host.theme; pace: "standard"; curve: "fade" } }
     visible: opacity > 0.01
     Row {

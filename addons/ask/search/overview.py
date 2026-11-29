@@ -1250,18 +1250,23 @@ def sign_in(query, email=""):
     return 0
 
 
-def picture_uri(path):
-    """A picture file as a data: URI (its type from its first bytes)."""
+def attached(path):
+    """A file put to Google (a picture, a PDF, a document) as {uri, name}:
+    a data: URI (a picture's type from its first bytes, another file's from
+    its name) and its name."""
+    import mimetypes
     with open(path, "rb") as f:
         data = f.read()
     kind = ("image/png" if data[:8] == b"\x89PNG\r\n\x1a\n" else "image/gif" if data[:3] == b"GIF"
-            else "image/webp" if data[8:12] == b"WEBP" else "image/jpeg")
-    return "data:%s;base64,%s" % (kind, base64.b64encode(data).decode())
+            else "image/webp" if data[8:12] == b"WEBP" else "image/jpeg" if data[:3] == b"\xff\xd8\xff"
+            else "application/pdf" if data[:5] == b"%PDF-"
+            else mimetypes.guess_type(path)[0] or "application/octet-stream")
+    return {"uri": "data:%s;base64,%s" % (kind, base64.b64encode(data).decode()), "name": os.path.basename(path)}
 
 
-# Pictures and words put to AI Mode as a person would: the pictures pasted
-# into its question box (scaled to 1600px at most), once their thumbnails
-# show (they're in) the words typed, and sent. Returns "sent", or why not.
+# Pictures (and other files) and words put to AI Mode as a person would:
+# pasted into its question box (pictures scaled to 1600px at most), once
+# they're in the words typed, and sent. Returns "sent", or why not.
 ASK_WITH_PICTURES = """
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let box = null;
@@ -1271,7 +1276,13 @@ for (let t = 0; t < 50 && !box; t++) {
 }
 if (!box) return "no question box";
 const files = [];
-for (const [i, src] of JSON.parse(pictures).entries()) {
+for (const [i, {uri: src, name}] of JSON.parse(pictures).entries()) {
+  // A file as it is (its own name); a picture scaled down.
+  if (!src.startsWith("data:image/")) {
+    const blob = await (await fetch(src)).blob();
+    files.push(new File([blob], name, {type: blob.type}));
+    continue;
+  }
   const img = new Image();
   img.src = src;
   try { await img.decode(); } catch (e) { continue; }
@@ -1290,7 +1301,9 @@ box.focus();
 const transfer = new DataTransfer();
 files.forEach(f => transfer.items.add(f));
 box.dispatchEvent(new ClipboardEvent("paste", {clipboardData: transfer, bubbles: true, cancelable: true}));
-for (let t = 0; t < 200 && thumbs() - before < files.length; t++) await sleep(100);
+// (Pictures show as thumbnails once in; a PDF as a chip, not counted.)
+const shown = files.filter(f => f.type.startsWith("image/")).length;
+for (let t = 0; t < 200 && thumbs() - before < shown; t++) await sleep(100);
 // (Their upload goes on past the thumbnails; the words go once it's done.)
 await sleep(3500);
 if (text) {
@@ -1611,7 +1624,7 @@ def read_answer(query, light, account, url, view=None, images=(), thread=None):
             GLib.timeout_add(1500, nudge)
 
         def ask_with_pictures():
-            uris = [picture_uri(path) for path in images]
+            uris = [attached(path) for path in images]
             # (The pictures as one JSON string: WebKit takes plain values.)
             arguments = GLib.Variant("a{sv}", {"pictures": GLib.Variant("s", json.dumps(uris)), "text": GLib.Variant("s", query)})
             view.call_async_javascript_function(ASK_WITH_PICTURES, -1, arguments, None, None, None, sent)
@@ -1713,16 +1726,39 @@ def read_answer(query, light, account, url, view=None, images=(), thread=None):
             tell_threads(threads, more=True)
             continue
         elif command.startswith("reply "):
-            # Its words, as JSON.
+            # Its words (as JSON), or {"text", "pictures": [paths]}: the
+            # pictures put to Google's box with them, as a search's are.
             try:
-                words = str(json.loads(command[len("reply "):]))
+                said = json.loads(command[len("reply "):])
             except ValueError:
                 continue
-            asked = run_js_async(view, REPLY, {"text": words}, GLib, Gtk)
+            pictures = []
+            if isinstance(said, dict):
+                pictures = [p for p in said.get("pictures") or [] if isinstance(p, str) and os.path.isfile(p)][:10]
+                said = said.get("text") or ""
+            words = str(said)
+            if pictures:
+                uris = json.dumps([attached(path) for path in pictures])
+                asked = run_js_async(view, ASK_WITH_PICTURES, {"pictures": uris, "text": words}, GLib, Gtk)
+            else:
+                asked = run_js_async(view, REPLY, {"text": words}, GLib, Gtk)
             mark("reply %s" % asked)
             if asked != "sent":
                 emit({"state": "error", "error": "Couldn't reach Google's conversation", "url": url})
                 continue
+            if pictures:
+                # Google sends the words only once the pictures are up:
+                # Enter again every 1.5s till the answer's begun (as a
+                # search with pictures).
+                tries = [0]
+
+                def nudge():
+                    tries[0] += 1
+                    if poll.get("shape") is not None or poll.get("final") is not None or tries[0] > 13:
+                        return False
+                    view.evaluate_javascript(PRESS_ENTER, -1, None, None, None, None)
+                    return True
+                GLib.timeout_add(1500, nudge)
         else:
             break
         turns = result.get("turns") or 1
@@ -2088,6 +2124,24 @@ def main(argv):
         home = "https://www.google.com/search?" + urllib.parse.urlencode(dict({"udm": "50"}, **({"authuser": account} if account is not None else {})))
         gone = offscreen_page(home, FORGET_THREAD, wait=40, arguments={"id": args[2]})
         emit({"state": "forgot", "id": args[2], "ok": gone == "deleted"})
+        return 0
+    # A file of the user's (one attached to a question), previewed as one
+    # Google made is (see file_preview), into a folder of its own with the
+    # files: {"state": "preview", "path", "name", "size", "type", "preview"}
+    # (preview null: the island can't show it).
+    if args[:1] == ["--preview"] and len(args) > 1 and os.path.isfile(args[1]):
+        path = args[1]
+        kind = os.path.splitext(path)[1][1:].lower()
+        folder = os.path.join(FILES, "preview-" + hashlib.sha1(path.encode()).hexdigest()[:16])
+        shutil.rmtree(folder, ignore_errors=True)
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        try:
+            preview = file_preview(path, kind, folder)
+        except Exception as e:  # noqa: BLE001
+            print("[file preview] %s" % e, file=sys.stderr, flush=True)
+            preview = None
+        emit({"state": "preview", "path": path, "name": os.path.basename(path), "size": os.path.getsize(path),
+              "type": kind, "preview": preview})
         return 0
     if args[:1] == ["--threads"]:
         account = args[1] if len(args) > 1 and args[1].isdigit() else None
