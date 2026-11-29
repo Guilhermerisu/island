@@ -183,8 +183,10 @@ Item {
   }
   // Waiting for the first answer: the dots alone, at the island's resting
   // height (see thinking); a later one waits under its question.
-  // (Files being chosen in the system's chooser: the island down to the
-  // dots too, out of its way, still there, till it closes: see pickFiles.)
+  // (Something open outside the island for it: files being chosen in the
+  // system's chooser, a file previewed in the user's app; the island down
+  // to the dots too, out of its way, still there, till it closes: see
+  // pickFiles, openOutside.)
   readonly property bool waiting: (thinking && !inChat) || elsewhere
   property bool elsewhere: false
   // (Held open meanwhile: no keybinding closes it or moves it to the
@@ -1298,10 +1300,11 @@ Item {
     if (p && p.kind === "pages" && p.count > 0) bits.push(p.count === 1 ? "1 page" : p.count + " pages")
     return bits.filter(function(x) { return x }).join(" · ")
   }
-  // A file looked at in the island (a picture in the image viewer; a file
-  // it reads, in the file viewer: see overview.py's file_preview). `file`:
-  // one Google made (its preview read already), or an attached one's path
-  // (previewed now).
+  // A file looked at: in the island whenever it can show it (a picture in
+  // the image viewer; a file it reads, in the file viewer: see
+  // overview.py's file_preview); else in the user's own app for it (see
+  // openOutside). `file`: one Google made (its preview read already), or
+  // an attached one's path (previewed now).
   function openFile(file) {
     if (!file) return
     if (typeof file === "string") {
@@ -1311,6 +1314,7 @@ Item {
       return
     }
     if (file.preview) previewedFile = file
+    else openOutside(file.path)
   }
   Process {
     id: previewJob
@@ -1321,7 +1325,37 @@ Item {
         if (!got) return
         got.attached = true
         if (got.preview) answer.previewedFile = got
+        else answer.openOutside(got.path)
       }
+    }
+  }
+  // In the user's own app for it: the one there is (the system's
+  // recommended ones for its type), straight away; with several (or none),
+  // the system's chooser asks. The island steps aside
+  // meanwhile: the answer (or the hub, as it was) to the background, as
+  // the `answer` keybinding sends it, to be opened again by it.
+  // As a preview (see search/outside.sh: its window floated, centred), the
+  // island down to the dots meanwhile, held, the keyboard let go; back as
+  // it was once that window closes.
+  function openOutside(path) {
+    if (!path || fileOpener.running) return
+    fileOpener.path = path
+    fileOpener.command = ["sh", ask.overviewScript.replace(/overview\.py$/, "outside.sh"), path]
+    fileOpener.running = true
+    elsewhere = true
+    handOver(true)
+  }
+  Process {
+    id: fileOpener
+    property string path: ""
+    // Several apps for it (or none): the system's chooser asks.
+    stdout: SplitParser {
+      onRead: function(line) { if (String(line).trim() === "ask") Qt.openUrlExternally("file://" + fileOpener.path) }
+    }
+    onExited: {
+      answer.elsewhere = false
+      answer.handOver(false)
+      Qt.callLater(function() { replyField.forceActiveFocus() })
     }
   }
   // The files a search fetched (see overview.py's FILES) go with its

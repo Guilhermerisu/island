@@ -461,20 +461,6 @@ def pdf_pages(pdf, folder):
     return pages, int(m.group(1)) if m else len(pages)
 
 
-def office_pdf(path, folder):
-    """An office document as a PDF (LibreOffice, when there is one: on a
-    profile of its own, so an open LibreOffice doesn't stop it), or ""."""
-    office = shutil.which("soffice") or shutil.which("libreoffice")
-    if not office:
-        return ""
-    out = os.path.join(folder, "pdf")
-    os.makedirs(out, exist_ok=True)
-    run_quiet([office, "-env:UserInstallation=file://" + os.path.join(FILES, "office-profile"),
-               "--headless", "--convert-to", "pdf", "--outdir", out, path], 60)
-    pdfs = [os.path.join(out, n) for n in os.listdir(out) if n.endswith(".pdf")]
-    return pdfs[0] if pdfs else ""
-
-
 def table_preview(rows):
     """A table's preview: its first rows, at most PREVIEW_COLUMNS (empty ones at
     the left dropped); a title over it (lone cells in its first rows, as a
@@ -492,96 +478,10 @@ def table_preview(rows):
     return {"kind": "table", "rows": rows, "caption": " · ".join(caption), "more": more}
 
 
-def office_text(path, kind):
-    """What an office file says, without LibreOffice: a sheet's rows (xlsx),
-    or the text's paragraphs (docx, pptx)."""
-    import zipfile
-    from xml.etree import ElementTree
-    try:
-        z = zipfile.ZipFile(path)
-    except (OSError, zipfile.BadZipFile):
-        return None
-    local = lambda tag: tag.rsplit("}", 1)[-1]
-    try:
-        if kind == "xlsx":
-            shared = []
-            if "xl/sharedStrings.xml" in z.namelist():
-                for si in ElementTree.fromstring(z.read("xl/sharedStrings.xml")):
-                    shared.append("".join(t.text or "" for t in si.iter() if local(t.tag) == "t"))
-            # Dates are numbers (days since 1899-12-30) in a date's format:
-            # shown in its order (day first, month first, or year first).
-            dates = {}
-            if "xl/styles.xml" in z.namelist():
-                styles = ElementTree.fromstring(z.read("xl/styles.xml"))
-                codes = {e.get("numFmtId"): e.get("formatCode") or "" for e in styles.iter() if local(e.tag) == "numFmt"}
-                xfs = next((e for e in styles.iter() if local(e.tag) == "cellXfs"), None)
-                for i, xf in enumerate(xfs if xfs is not None else []):
-                    fid = xf.get("numFmtId") or "0"
-                    code = re.sub(r'"[^"]*"|\[[^\]]*\]', "", codes.get(fid, "")).lower()
-                    if fid.isdigit() and (14 <= int(fid) <= 17 or int(fid) == 22):
-                        dates[str(i)] = "%d/%m/%Y"
-                    elif "d" in code and "y" in code:
-                        dates[str(i)] = "%Y-%m-%d" if code.index("y") < code.index("d") else \
-                            "%m/%d/%Y" if "m" in code and code.index("m") < code.index("d") else "%d/%m/%Y"
-
-            def shown(c, v):
-                if c.get("t") == "s":
-                    return shared[int(v)] if v.isdigit() and int(v) < len(shared) else v
-                if c.get("s") in dates and re.match(r"^\d+(\.\d+)?$", v or ""):
-                    import datetime
-                    return (datetime.date(1899, 12, 30) + datetime.timedelta(days=int(float(v)))).strftime(dates[c.get("s")])
-                # (A number as Excel shows it: 89.9, not 89.90000000000001.)
-                if c.get("t") in (None, "n") and re.match(r"^-?\d+\.\d{10,}$", v or ""):
-                    return format(float(v), ".12g")
-                return v
-
-            def column(ref):
-                n = 0
-                for ch in re.match(r"[A-Z]*", ref or "").group(0):
-                    n = n * 26 + ord(ch) - 64
-                return n - 1
-
-            sheets = sorted((n for n in z.namelist() if re.match(r"xl/worksheets/sheet\d+\.xml$", n)),
-                            key=lambda n: int(re.findall(r"\d+", n)[-1]))
-            if not sheets:
-                return None
-            rows = []
-            for row in ElementTree.fromstring(z.read(sheets[0])).iter():
-                if local(row.tag) != "row":
-                    continue
-                cells = []
-                for c in row:
-                    if local(c.tag) != "c":
-                        continue
-                    v = next((x.text or "" for x in c.iter() if local(x.tag) in ("v", "t")), "")
-                    # (Empty cells aren't written: each at its column.)
-                    at = column(c.get("r")) if c.get("r") else len(cells)
-                    if 0 <= at < 50:
-                        cells += [""] * (at - len(cells))
-                        cells.append(shown(c, v))
-                if any(x.strip() for x in cells):
-                    rows.append(cells)
-                if len(rows) > PREVIEW_ROWS:
-                    break
-            return table_preview(rows)
-        parts = ["word/document.xml"] if kind == "docx" else \
-            sorted((n for n in z.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", n)), key=lambda n: int(re.findall(r"\d+", n)[-1]))
-        paragraphs = []
-        for part in parts:
-            for p in ElementTree.fromstring(z.read(part)).iter():
-                if local(p.tag) == "p":
-                    line = "".join(t.text or "" for t in p.iter() if local(t.tag) == "t").strip()
-                    if line:
-                        paragraphs.append(line)
-        return {"kind": "text", "text": "\n".join(paragraphs[:PREVIEW_LINES])} if paragraphs else None
-    except (KeyError, ElementTree.ParseError, ValueError):
-        return None
-
-
 def file_preview(path, kind, folder):
     """What the island shows of the file before it's saved: its first pages
-    (a PDF, an office document), its first rows (CSV, spreadsheet), its
-    first lines (text, Markdown, code), or itself (a picture)."""
+    (a PDF), its first rows (CSV), its first lines (text, Markdown, code),
+    or itself (a picture). None for one it doesn't show (an office file)."""
     import csv
     import mimetypes
     mime = mimetypes.guess_type(path)[0] or ""
@@ -590,18 +490,10 @@ def file_preview(path, kind, folder):
         return {"kind": "pages", "pages": pages, "count": count} if pages else None
     if mime.startswith("image/"):
         return {"kind": "image"}
-    # (A spreadsheet reads best as its rows; LibreOffice prints it as pages.)
-    if kind == "xlsx":
-        table = office_text(path, kind)
-        if table:
-            return table
+    # An office file: none (opened in the user's own app for it: the
+    # island would show its words without their look).
     if kind in OFFICE:
-        pdf = office_pdf(path, folder)
-        if pdf:
-            pages, count = pdf_pages(pdf, folder)
-            if pages:
-                return {"kind": "pages", "pages": pages, "count": count}
-        return office_text(path, kind) if kind in ("xlsx", "docx", "pptx") else None
+        return None
     with open(path, "rb") as f:
         head = f.read(256 << 10)
     if b"\0" in head:

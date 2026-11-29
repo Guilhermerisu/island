@@ -2,8 +2,9 @@ import QtQuick
 import "../../../components"
 
 // A file Google made for the request (a CSV, a PDF, a document), as a card:
-// its type, name and size; Preview (see FileViewer: a look at it before
-// it's saved anywhere) and Download.
+// its type, name and size; Preview (in the island, see FileViewer: a look
+// at it before it's saved anywhere) or Open (in the user's own app, one the
+// island can't show), and Download.
 Rectangle {
   id: card
   // The answer (see AnswerView) and the block it draws.
@@ -81,8 +82,10 @@ Rectangle {
     PillButton {
       theme: card.theme
       anchors.verticalCenter: parent.verticalCenter
-      visible: card.kept && !!card.preview
-      label: "Preview"
+      // (Shown in the island if it can be, else in the user's own app: see
+      // AnswerView's openFile.)
+      visible: card.kept
+      label: card.preview ? "Preview" : "Open"
       onClicked: card.answer.openFile(card.file)
     }
     FileDownloadButton {
