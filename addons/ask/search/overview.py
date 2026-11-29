@@ -1018,9 +1018,10 @@ def verify(query, light=False, account=None):
     return 0
 
 
-def offscreen_page(url, script, wait=8):
+def offscreen_page(url, script, wait=8, arguments=None):
     """Loads a page in the island's profile, offscreen, and returns
-    `script`'s string result once it's loaded (or None)."""
+    `script`'s string result once it's loaded (or None); with `arguments`
+    (strings), `script` is an async function's body, run with them."""
     os.environ.setdefault("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
     os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
     import gi
@@ -1029,6 +1030,9 @@ def offscreen_page(url, script, wait=8):
     from gi.repository import GLib, Gtk, WebKit2
     view = WebKit2.WebView.new_with_context(webkit_context(WebKit2))
     window = Gtk.OffscreenWindow()
+    # (A desktop's window, as the searches': Google lays out its side bar
+    # for one.)
+    window.set_default_size(1200, 900)
     window.add(view)
     window.show_all()
     out = {"value": None}
@@ -1040,9 +1044,21 @@ def offscreen_page(url, script, wait=8):
             pass
         Gtk.main_quit()
 
+    def called(view_, task):
+        try:
+            out["value"] = view_.call_async_javascript_function_finish(task).to_string()
+        except GLib.Error:
+            pass
+        Gtk.main_quit()
+
     def on_load(view_, event):
-        if event == WebKit2.LoadEvent.FINISHED:
+        if event != WebKit2.LoadEvent.FINISHED:
+            return
+        if arguments is None:
             view_.evaluate_javascript(script, -1, None, None, None, done)
+        else:
+            args = GLib.Variant("a{sv}", {k: GLib.Variant("s", v) for k, v in arguments.items()})
+            view_.call_async_javascript_function(script, -1, args, None, None, None, called)
 
     view.connect("load-changed", on_load)
     view.load_uri(url)
@@ -1677,6 +1693,21 @@ def read_answer(query, light, account, url, view=None, images=(), thread=None):
         elif command.startswith("choose "):
             picks = GLib.Variant("a{sv}", {"picks": GLib.Variant("s", command[len("choose "):])})
             view.call_async_javascript_function(CHOOSE, -1, picks, None, None, None, None)
+        elif command.startswith("forget "):
+            # One of the account's conversations deleted, on Google (see
+            # FORGET_THREAD); the list told again after.
+            gone = run_js_async(view, FORGET_THREAD, {"id": command[len("forget "):].strip()}, GLib, Gtk)
+            mark("forget %s" % gone)
+            emit({"state": "forgot", "id": command[len("forget "):].strip(), "ok": gone == "deleted"})
+            continue
+        elif command.startswith("threads "):
+            # The account's conversations, further down its list.
+            try:
+                threads = json.loads(run_js_async(view, MORE_THREADS, {"count": command.split()[1]}, GLib, Gtk) or "[]")
+            except (ValueError, IndexError):
+                threads = []
+            tell_threads(threads, more=True)
+            continue
         elif command.startswith("reply "):
             # Its words, as JSON.
             try:
@@ -1756,6 +1787,92 @@ THREADS = """JSON.stringify([...document.querySelectorAll("[data-thread-id]")].m
   title: (b.getAttribute("aria-label") || b.textContent || "").trim().replace(/,\\s*\\d+\\s+\\S+\\s+\\d+$/, ""),
   current: b.getAttribute("aria-current") === "true",
 })).filter(t => t.id && t.title))"""
+# The account's conversations, `count` of them at most (the side bar's list
+# holds only the rows it shows: the bar opened, its first button at the top
+# left, and the list scrolled down a screen at a time), with how many there
+# are in all (`of`, each row's place in it: "Title, 12 of 300").
+MORE_THREADS = r"""
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const want = Number(count) || 10;
+const first = document.querySelector("[data-thread-id]");
+if (!first) return "[]";
+const list = first.closest("[role=list]") || first.parentElement;
+if (!list.getBoundingClientRect().height || !first.getBoundingClientRect().width) {
+  const open = [...document.querySelectorAll("button")].find(b => { const r = b.getBoundingClientRect(); return r.width > 0 && r.x < 80 && r.y < 150 && b.getAttribute("aria-hidden") !== "true" });
+  if (open) { open.click(); await sleep(900); }
+}
+let box = list;
+while (box && !(box.scrollHeight > box.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+const seen = new Map();
+let total = 0;
+const read = () => {
+  for (const b of document.querySelectorAll("[data-thread-id]")) {
+    const label = (b.getAttribute("aria-label") || b.textContent || "").trim();
+    const place = label.match(/,\s*(\d+)\s+\S+\s+(\d+)$/);
+    const at = place ? Number(place[1]) : seen.size + 1;
+    if (place) total = Number(place[2]);
+    if (!seen.has(at)) seen.set(at, { id: b.getAttribute("data-thread-id"), title: label.replace(/,\s*\d+\s+\S+\s+\d+$/, ""),
+      current: b.getAttribute("aria-current") === "true", of: 0 });
+  }
+};
+read();
+for (let step = 0; box && step < 60 && seen.size < want && (!total || seen.size < total); step++) {
+  const before = box.scrollTop;
+  box.scrollTop = before + box.clientHeight * 0.8;
+  await sleep(350);
+  read();
+  if (box.scrollTop === before) break;
+}
+const rows = [...seen.entries()].sort((a, b) => a[0] - b[0]).map(e => Object.assign(e[1], { of: total })).filter(t => t.id && t.title);
+return JSON.stringify(rows.slice(0, want));
+"""
+# One of the account's conversations deleted, as from Google's side bar: its
+# row found (the list scrolled to it), its options button (the row's other
+# button) opened, the menu's last item (Delete) picked, and the dialog's
+# last button (its Delete) pressed.
+FORGET_THREAD = r"""
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const find = () => [...document.querySelectorAll("[data-thread-id]")].find(b => b.getAttribute("data-thread-id") === id);
+const first = document.querySelector("[data-thread-id]");
+if (!first) return "no list";
+if (!first.getBoundingClientRect().width) {
+  const open = [...document.querySelectorAll("button")].find(b => { const r = b.getBoundingClientRect(); return r.width > 0 && r.x < 80 && r.y < 150 && b.getAttribute("aria-hidden") !== "true" });
+  if (open) { open.click(); await sleep(900); }
+}
+let box = (first.closest("[role=list]") || first.parentElement);
+while (box && !(box.scrollHeight > box.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+if (box) box.scrollTop = 0;
+await sleep(300);
+let row = find();
+for (let step = 0; !row && box && step < 60; step++) {
+  const before = box.scrollTop;
+  box.scrollTop = before + box.clientHeight * 0.8;
+  await sleep(350);
+  row = find();
+  if (box.scrollTop === before) break;
+}
+if (!row) return "not found";
+const item = row.closest("[role=listitem]") || row.parentElement.parentElement;
+row.scrollIntoView({ block: "center" });
+await sleep(200);
+const options = [...item.querySelectorAll("button")].find(b => b !== row && !row.contains(b));
+if (!options) return "no options";
+options.click();
+let menu = [];
+for (let t = 0; t < 20 && !menu.length; t++) { await sleep(100); menu = [...document.querySelectorAll("[role=menuitem]")].filter(e => e.getBoundingClientRect().width > 0); }
+if (!menu.length) return "no menu";
+menu[menu.length - 1].click();
+let dialog = null;
+for (let t = 0; t < 20 && !dialog; t++) {
+  await sleep(100);
+  dialog = [...document.querySelectorAll("[role=dialog], [role=alertdialog]")].filter(d => d.getBoundingClientRect().width > 0 && d.querySelector("button")).pop();
+}
+if (!dialog) return "no dialog";
+const buttons = [...dialog.querySelectorAll("button")].filter(b => b.getBoundingClientRect().width > 0);
+buttons[buttons.length - 1].click();
+for (let t = 0; t < 30; t++) { await sleep(100); if (!find()) return "deleted"; }
+return "still there";
+"""
 # Its answers so far once they're all in (each marked complete), or 0.
 THREAD_READY = """(() => {
   if (location.pathname.startsWith("/sorry")) return -1;
@@ -1900,12 +2017,13 @@ def finished(result):
     return result
 
 
-def tell_threads(threads):
+def tell_threads(threads, more=False):
     """The conversations Google keeps for the account (see overview.js), the
-    open one marked: for the island's title, and to open the conversation
-    again (see read_thread)."""
+    open one marked: for the island's menu and title. `more`: the ones the
+    island asked for, further down the list (not the page's first ten,
+    told on their own)."""
     if threads is not None:
-        emit({"state": "meta", "threads": threads})
+        emit(dict({"state": "meta", "threads": threads}, **({"more": True} if more else {})))
 
 
 def deliver(url, poll, folder):
@@ -1956,6 +2074,26 @@ def main(argv):
         return 0
     if args[:1] == ["--signout"]:
         emit({"accounts": sign_out()})
+        return 0
+    # The account's conversations (for the island's menu, with no page of
+    # its own open), off AI Mode's page.
+    # One of them deleted on Google (its id), with no conversation's page
+    # open to do it on.
+    if args[:1] == ["--forget"] and len(args) > 2:
+        account = args[1] if args[1].isdigit() else None
+        home = "https://www.google.com/search?" + urllib.parse.urlencode(dict({"udm": "50"}, **({"authuser": account} if account is not None else {})))
+        gone = offscreen_page(home, FORGET_THREAD, wait=40, arguments={"id": args[2]})
+        emit({"state": "forgot", "id": args[2], "ok": gone == "deleted"})
+        return 0
+    if args[:1] == ["--threads"]:
+        account = args[1] if len(args) > 1 and args[1].isdigit() else None
+        count = args[2] if len(args) > 2 and args[2].isdigit() else "10"
+        home = "https://www.google.com/search?" + urllib.parse.urlencode(dict({"udm": "50"}, **({"authuser": account} if account is not None else {})))
+        try:
+            threads = json.loads(offscreen_page(home, MORE_THREADS, wait=30, arguments={"count": count}) or "[]")
+        except ValueError:
+            threads = []
+        tell_threads(threads, more=True)
         return 0
     # Options, in any order: as one of the profile's accounts (its index,
     # Google's authuser); in the island's look (pages, and Google's code

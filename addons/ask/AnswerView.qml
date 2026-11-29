@@ -97,7 +97,8 @@ Item {
   // it), shown above it; the latest is the answer above (its blocks,
   // sources, pictures), what was asked for it `asked`. A reply goes on
   // with it (see reply), as do Google's choices answered and another
-  // quiz.
+  // quiz; the account's conversations open from the menu top left (see
+  // google/ConversationMenu, openThread).
   property var pastTurns: []
   readonly property int turnIndex: pastTurns.length
   // The rows before the latest turn: shown whole (any still being written
@@ -173,7 +174,7 @@ Item {
   }
   property string asked: ""
   // The conversations Google keeps for the account, the open one marked
-  // (see overview.py's tell_threads): the answer's title.
+  // (see overview.py's tell_threads): the menu's, and the answer's title.
   property var threads: []
   readonly property string title: {
     var open = threads.filter(function(t) { return t.current })[0]
@@ -228,6 +229,7 @@ Item {
   readonly property var surface: { var p = parent; while (p && p.grown === undefined) p = p.parent; return p }
   readonly property real grownNow: surface ? surface.grown : 1
   readonly property bool menuMoving: accountButton.shown || accountButton.menuReach > 0
+    || conversationMenu.shown || conversationMenu.menuReach > 0
   transform: [
     Scale {
       origin.x: answer.width / 2
@@ -241,27 +243,40 @@ Item {
   MouseArea {
     anchors.fill: parent
     z: 5
-    visible: accountButton.menuOpen
+    visible: accountButton.menuOpen || conversationMenu.menuOpen
     function inside(item, x, y) {
       var p = mapToItem(item, x, y)
       return p.x >= 0 && p.y >= 0 && p.x < item.width && p.y < item.height
     }
     onPressed: function(mouse) {
       // On the menu or the header: theirs (passed on to them).
-      if (inside(accountButton.menuArea, mouse.x, mouse.y) || inside(answerHeader, mouse.x, mouse.y)) {
+      if (inside(accountButton.menuArea, mouse.x, mouse.y) || inside(conversationMenu.menuArea, mouse.x, mouse.y)
+          || inside(answerHeader, mouse.x, mouse.y)) {
         mouse.accepted = false
         return
       }
       accountButton.menuOpen = false
+      conversationMenu.menuOpen = false
     }
   }
   // Tall enough for the account menu too, while it's open (it hangs below the
   // header, over the answer).
-  implicitHeight: Math.max(layout.implicitHeight, accountButton.height + accountButton.menuReach)
+  implicitHeight: Math.max(layout.implicitHeight, accountButton.height + Math.max(accountButton.menuReach, conversationMenu.menuReach))
 
   // A search under way or an answer kept in the background (see AskAddon):
   // from its start until it's closed.
   property bool session: false
+  // The open conversation closed (deleted from the menu): its page gone,
+  // the island back at rest.
+  function closeOpen() {
+    var sending = forgetQueue.length && runner.running && pageOpen
+    dismiss()
+    clear()
+    pageOpen = false
+    host.view = "rest"
+    // A deletion the page was doing, gone with it: done anew on its own.
+    if (sending && !forgetJob.running) tellForget(forgetQueue[0])
+  }
   onActiveChanged: {
     if (active) {
       // Opened with nothing under way (from the command line, say): searched
@@ -418,8 +433,24 @@ Item {
     runner.write(command + "\n")
     attach()
   }
-  // A conversation read whole (opened again: see resume): its turns, the
-  // last one the answer.
+  // One of the account's conversations (its id, from the menu), opened
+  // whole (see overview.py's read_thread), to go on with.
+  function openThread(id) {
+    clear()
+    question = ""
+    asked = ""
+    threads = threads.map(function(t) { return { id: t.id, title: t.title, current: t.id === id } })
+    session = true
+    busy = true
+    ask.answerState = "working"
+    ask.questionImages = []
+    clearFiles()
+    run(["python3", ask.overviewScript]
+      .concat(ask.signedIn && ask.account ? ["--account", String(ask.account.index)] : [])
+      .concat(["--thread", id, host.theme.isLight ? "--light" : "--dark"]))
+  }
+  // A conversation read whole (see openThread): its turns, the last one
+  // the answer.
   function loadConversation(turns) {
     var list = (turns || []).map(function(t) {
       return { asked: t.asked || "", pictures: [], blocks: t.blocks || [], photos: t.photos || [], links: t.links || [],
@@ -469,6 +500,7 @@ Item {
   function clear() {
     pastTurns = []
     lastOpened = -1
+    threadsEnded = false
     asked = ""
     searchUrl = ""
     settledRows = 0
@@ -488,6 +520,7 @@ Item {
     selectionMarks = []
     selection = ""
     accountButton.menuOpen = false
+    conversationMenu.menuOpen = false
     scroller.scrollTo(0)
   }
   // The latest answer, empty (the conversation before it kept).
@@ -513,6 +546,7 @@ Item {
   // for this one's: see the runner's onExited).
   property var queued: null
   function run(command) {
+    pageOpen = false
     if (runner.running) {
       queued = command
       runner.running = false
@@ -591,9 +625,12 @@ Item {
     }).join("\n\n")
   }
   function handleOverview(result) {
-    // The account's conversations (for the title, and the open one's id).
+    // The account's conversations (the menu's, and the title): the page's
+    // first ones merged into those loaded further down (see moreThreads).
+    if (result.state === "forgot") { forgot(result.id, result.ok); return }
     if (result.state === "meta") {
-      threads = result.threads || []
+      pageOpen = true
+      takeThreads(result.threads || [], !!result.more)
       return
     }
     if (result.url) searchUrl = result.url
@@ -819,6 +856,128 @@ Item {
   }
 
   Process { id: helper }
+  // The account's conversations further down (the menu's list scrolled to
+  // its end): from the conversation's page (`pageOpen`), else a page of
+  // their own (see overview.py's MORE_THREADS), 20 more at a time.
+  property bool pageOpen: false
+  property bool threadsLoading: false
+  readonly property int threadsTotal: threads.length && threads[0].of ? threads[0].of : 0
+  // (Asked for more and none came: the end, whatever Google's count says.)
+  property bool threadsEnded: false
+  readonly property bool moreThreadsThere: !threadsEnded && (threadsTotal ? threads.length < threadsTotal : threads.length >= 10)
+  // On their way (more of them, or the first: the search's page still
+  // coming), for the menu's dots.
+  readonly property bool threadsComing: threadsLoading
+    || (!threads.length && google && ask.signedIn && session && !pageOpen)
+  function moreThreads() {
+    if (threadsLoading || !moreThreadsThere || !google || !ask.signedIn) return
+    var count = String(threads.length + 20)
+    threadsLoading = true
+    if (pageOpen && runner.running) runner.write("threads " + count + "\n")
+    else {
+      threadsJob.command = ["python3", ask.overviewScript, "--threads", ask.account ? String(ask.account.index) : "0", count]
+      threadsJob.running = true
+    }
+  }
+  // One of them deleted, on Google (the menu's trash): gone from the list
+  // at once, Google told behind it, one after another (so several can go in
+  // a row; see overview.py's FORGET_THREAD). Not done there: back in the
+  // list where it was.
+  property var forgetting: ({})
+  property var forgetQueue: []
+  // Deleted, for good: kept out of any list Google sends a moment late.
+  property var forgotten: ({})
+  function forgetThread(id) {
+    if (forgetting[id]) return
+    var at = -1
+    for (var i = 0; i < threads.length; i++) if (threads[i].id === id) { at = i; break }
+    if (at < 0) return
+    var wasOpen = !!threads[at].current
+    var marks = Object.assign({}, forgetting)
+    marks[id] = { thread: threads[at], at: at }
+    forgetting = marks
+    threads = threads.filter(function(t) { return t.id !== id })
+    forgetQueue = forgetQueue.concat([id])
+    // The open one: closed (its page with it), the deletion done on its
+    // own.
+    if (wasOpen) closeOpen()
+    if (forgetQueue.length === 1 && !forgetJob.running) tellForget(id)
+  }
+  function tellForget(id) {
+    if (pageOpen && runner.running) runner.write("forget " + id + "\n")
+    else {
+      forgetJob.command = ["python3", ask.overviewScript, "--forget", ask.account ? String(ask.account.index) : "0", id]
+      forgetJob.running = true
+    }
+  }
+  function forgot(id, ok) {
+    var was = forgetting[id]
+    if (ok) { var gone = Object.assign({}, forgotten); gone[id] = true; forgotten = gone }
+    var marks = Object.assign({}, forgetting)
+    delete marks[id]
+    forgetting = marks
+    if (!ok && was && !threads.some(function(t) { return t.id === id })) {
+      var back = threads.slice()
+      back.splice(Math.min(was.at, back.length), 0, was.thread)
+      threads = back
+    }
+    forgetQueue = forgetQueue.filter(function(q) { return q !== id })
+    if (forgetQueue.length) Qt.callLater(tellForget, forgetQueue[0])
+  }
+  Process {
+    id: forgetJob
+    onExited: if (answer.forgetQueue.length && !running) Qt.callLater(function() {
+      if (answer.forgetQueue.length && !forgetJob.running && answer.forgetting[answer.forgetQueue[0]]) answer.forgot(answer.forgetQueue[0], false)
+    })
+    stdout: SplitParser {
+      onRead: function(line) {
+        var result
+        try { result = JSON.parse(line) } catch (e) { return }
+        if (result.state === "forgot") answer.forgot(result.id, result.ok)
+      }
+    }
+  }
+  // `more`: the ones asked for (see moreThreads), else the page's first ten
+  // (Google naming the conversation, say), told on their own.
+  function takeThreads(list, more) {
+    var before = threads.length
+    var fetching = more && threadsLoading
+    if (more) threadsLoading = false
+    if (!list.length) { if (fetching) threadsEnded = true; return }
+    var ids = {}
+    list.forEach(function(t) { ids[t.id] = true })
+    list = list.filter(function(t) { return !answer.forgetting[t.id] && !answer.forgotten[t.id] })
+    // (A shorter list, the page's first ten: the rest kept after it.)
+    threads = list.concat(threads.filter(function(t) { return !ids[t.id] }).map(function(t) {
+      return { id: t.id, title: t.title, current: false, of: t.of }
+    }))
+    if (fetching && threads.length <= before) threadsEnded = true
+  }
+  // The account's conversations, for the menu, when no page of Google's is
+  // open to tell them (its search ended: see overview.py --threads).
+  Process {
+    id: threadsJob
+    onExited: answer.threadsLoading = false
+    stdout: SplitParser {
+      onRead: function(line) {
+        var result
+        try { result = JSON.parse(line) } catch (e) { return }
+        if (result.state === "meta") answer.takeThreads(result.threads || [], !!result.more)
+      }
+    }
+  }
+  // The menu opened with no list, no page of Google's open to tell it:
+  // fetched on its own.
+  Connections {
+    target: conversationMenu
+    function onMenuOpenChanged() {
+      if (conversationMenu.menuOpen && !answer.threads.length && !answer.pageOpen && answer.ask.signedIn && !threadsJob.running) {
+        answer.threadsLoading = true
+        threadsJob.command = ["python3", answer.ask.overviewScript, "--threads"].concat(answer.ask.account ? [String(answer.ask.account.index)] : [])
+        threadsJob.running = true
+      }
+    }
+  }
   // Google's check (overview.py --verify), for the account and look the
   // search goes as: hidden unless Google asks; let through, it reads the
   // answer itself, in the same page (Google's pass holds for the address it
@@ -1093,9 +1252,10 @@ Item {
     spacing: 14
 
 
-    // Google: the conversation's name in the middle (Google's, once it's
-    // named it; what was asked till then), and the Google account it goes
-    // as on the right (see google/AccountButton).
+    // Google: the conversations' menu on the left (see
+    // google/ConversationMenu), the conversation's name in the middle
+    // (Google's, once it's named it; what was asked till then), and the
+    // Google account it goes as on the right (see google/AccountButton).
     RowLayout {
       id: answerHeader
       visible: answer.google && !answer.waiting
@@ -1107,8 +1267,7 @@ Item {
       // Over the answer below, for the menus that open down onto it.
       z: 10
       spacing: 10
-      // (As wide as the account's button: the name in the middle.)
-      Item { Layout.preferredWidth: accountButton.width }
+      ConversationMenu { id: conversationMenu; answer: answerView }
       Text {
         Layout.fillWidth: true
         horizontalAlignment: Text.AlignHCenter
