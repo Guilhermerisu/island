@@ -53,8 +53,8 @@ Item {
   // Google needs an account for this (making images): Sign in opens its
   // sign-in, for the island's profile; signed in, the search runs again.
   property bool needsSignin: false
-  // Google making an image: a pill with its line ("Generating image with …")
-  // where the image will be, until it comes.
+  // Google making an image (or thinking longer): a pill ("Generating
+  // image…", "Thinking…") where the image or answer will be, until it comes.
   property bool generating: false
   property string generatingLabel: ""
   // An image shown large, over the whole screen (a file path), or "".
@@ -361,7 +361,8 @@ Item {
       if (!list.some(function(b) { return b.kind === "making" })) list = list.concat([{ kind: "making", text: "", cites: [] }])
       setBlocks(list)
       generating = true
-      generatingLabel = result.label || ""
+      // (The island's own words: Google's are in the page's language.)
+      generatingLabel = result.thinking ? "Thinking…" : ""
       return
     }
     generating = false
@@ -1183,8 +1184,8 @@ Item {
             GeneratedImage { answer: answerView; block: parent }
             QuizBlock { answer: answerView; block: parent; width: parent.width }
             ChoiceBlock { answer: answerView; block: parent; width: parent.width }
-            // An image being made: a pill with Google's line (if it gave one)
-            // where the image will be (see google/GeneratingPill).
+            // An image being made (or Google thinking longer): a pill where
+            // it will be (see google/GeneratingPill).
             GeneratingPill {
               visible: block.kind === "making"
               height: visible ? implicitHeight : 0

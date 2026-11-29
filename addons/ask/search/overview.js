@@ -36,7 +36,21 @@
   // there) the page has changed in a way this no longer reads.
   // The conversation's answers so far (a quiz's "another" adds one).
   const turns = document.querySelectorAll('[data-subtree~="aimc"]').length;
-  const none = () => JSON.stringify({ state: answered() ? "unreadable" : "none", turns, loaded: document.readyState === "complete" });
+  // Google's note that it's taking longer over this one ("Thinking a bit
+  // more"), set in the answer's box while it's still empty, in the page's
+  // data (a browser shows it; offscreen it stays data): its last one.
+  const thinking = () => {
+    const box = [...document.querySelectorAll('[data-subtree~="aimc"]')].pop();
+    if (!box) return "";
+    const walker = document.createTreeWalker(box, NodeFilter.SHOW_COMMENT);
+    let note = "";
+    for (let c = walker.nextNode(); c; c = walker.nextNode()) {
+      const m = c.data.match(/\[\[\[\["([^"\\]{2,80})"\]\],null,\d+\]\]/);
+      if (m) note = m[1];
+    }
+    return note;
+  };
+  const none = () => JSON.stringify({ state: answered() ? "unreadable" : "none", turns, thinking: thinking(), loaded: document.readyState === "complete" });
 
   // --- Helpers ---------------------------------------------------------------
   const abs = h => { try { return h ? new URL(h, location.href).href : "" } catch (e) { return "" } };

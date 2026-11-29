@@ -15,7 +15,8 @@ Every page goes out by one address (see one_address_proxy).
       asks about pictures along with the words. While Google writes, lines {"state": "partial", …}
       come first: the answer so far, its pictures "pending" where they'll
       be. While Google makes an image, a line {"state": "generating",
-      "label", "blocks"}: just a "making" block, where the image will be.
+      "blocks"}: just a "making" block, where the image will be (with
+      "thinking": true while Google says it's thinking longer).
       state: "ok", "none" (no AI answer for this search), "blocked" (Google
       asked for a captcha), "signin" (this needs a Google account, as making
       images does: Google's words in "message"), "missing" (WebKitGTK isn't
@@ -1039,7 +1040,7 @@ def read_answer(query, light, account, url, view=None, images=()):
     window.add(view)
     window.show_all()
 
-    fresh_poll = {"shape": None, "still": 0, "waited": 0, "started": False, "last": None, "final": None, "making": False, "shown": None}
+    fresh_poll = {"shape": None, "still": 0, "waited": 0, "started": False, "last": None, "final": None, "making": False, "thinking": False, "told": "", "shown": None}
     poll = dict(fresh_poll, t0=time.time())
 
     # Settles the search once: the first outcome wins and the loop ends;
@@ -1147,8 +1148,7 @@ def read_answer(query, light, account, url, view=None, images=()):
             # the island shows it now; pictures and icons come with the end.
             # Only the image's place for now: its text ("Here's the image")
             # comes with the image.
-            emit({"state": "generating", "label": result["generating"] if result["generating"] != "…" else "",
-                  "blocks": [{"kind": "making", "text": "", "cites": []}], "url": url})
+            emit({"state": "generating", "blocks": [{"kind": "making", "text": "", "cites": []}], "url": url})
         if result.get("generating"):
             poll["still"] = 0
             return
@@ -1212,9 +1212,21 @@ def read_answer(query, light, account, url, view=None, images=()):
                     emit(partial)
         elif result.get("loaded"):
             # ~12s after load with no answer begun: none (AI Mode can take 5s
-            # or more to start one).
+            # or more to start one). Unless its box for the answer is set out
+            # (empty): Google is at it, making something before it writes a
+            # word (a file can take 20s or more); then as long as an image.
             poll["waited"] += 1
-            if poll["waited"] > 80:
+            poll["thinking"] = (result.get("turns") or 0) > poll.get("after_turns", 0)
+            # Google's note that it's taking longer ("Thinking a bit more"),
+            # while its box is still empty: the island says so (in its own
+            # words) rather than showing its dots.
+            note = result.get("thinking") or ""
+            if poll["thinking"] and note and note != poll.get("told"):
+                poll["told"] = note
+                mark("google: %s" % note)
+                emit({"state": "generating", "thinking": True,
+                      "blocks": [{"kind": "making", "text": "", "cites": []}], "url": url})
+            if poll["waited"] > (TIMEOUT_MAKING / 0.15 if poll["thinking"] else 80):
                 finish(result)
 
     def tick():
@@ -1294,8 +1306,9 @@ def read_answer(query, light, account, url, view=None, images=()):
     def time_up(t0):
         if poll["t0"] != t0:
             return False                         # (a round since)
-        if (poll["making"] or poll.get("quizzing")) and time.time() - t0 < TIMEOUT_MAKING:
-            return True                          # making an image or a quiz: keep waiting
+        if (poll["making"] or poll.get("quizzing") or (poll.get("thinking") and poll["shape"] is None)) \
+                and time.time() - t0 < TIMEOUT_MAKING:
+            return True                          # making an image, a quiz, a file: keep waiting
         return finish(poll["last"])
     GLib.timeout_add_seconds(TIMEOUT, time_up, poll["t0"])
     Gtk.main()
