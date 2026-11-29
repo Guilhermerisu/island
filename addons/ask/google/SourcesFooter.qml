@@ -4,7 +4,8 @@ import Quickshell.Widgets
 import "../../../components"
 
 // The answer's close: its sources at a glance (their icons stacked, and how
-// many), which list them when clicked (see `opened`).
+// many), which list them when clicked (see `opened`), then Copy (the answer
+// as text, as Google's own copies it: see AnswerView's copyable).
 Item {
   // The answer (see AnswerView), and the turn it closes: its source
   // cards and blocks; `live`, the turn Google's on (else one before it, in
@@ -13,6 +14,8 @@ Item {
   property var sources: []
   property var blocks: []
   property bool live: true
+  // The answer as text, for Copy.
+  property string copyable: ""
   // Its list open (closed for each new answer).
   property bool open: false
   // The list was opened: the answer scrolls to it.
@@ -21,7 +24,9 @@ Item {
   // Only under an answer, not a notice (see AnswerView's notice).
   // Under a finished answer (not a notice, nor one Google still writes);
   // under a quiz from the moment it's known (it's played as it comes).
-  visible: sites.length > 0 && (!live || (!answer.notice && answer.blocks.length > 0
+  // (A short answer read as a note, `brief`, keeps its Copy: it may be a
+  // real one.)
+  visible: (sites.length > 0 || copyable !== "") && (!live || ((!answer.notice || answer.brief) && answer.blocks.length > 0
     && ((!answer.streaming && answer.written) || (!!answer.quizItem && answer.quizItem.visible))))
   // Sources: the answer's source cards, else the sites it cites.
   readonly property var sites: {
@@ -53,6 +58,24 @@ Item {
   Behavior on reveal { NumberAnimation { duration: sourcesFooter.revealTime; easing.type: Easing.InOutCubic } }
   height: visible ? 4 + 30 + reveal : 0
   clip: reveal > 0
+  // Copy, after the sources (the code cards' mark), a check a moment once
+  // copied.
+  IconButton {
+    id: copyButton
+    answer: sourcesFooter.answer
+    visible: sourcesFooter.copyable !== ""
+    x: sourcesChip.visible ? sourcesChip.width + 6 : 0
+    y: 3
+    property bool copied: false
+    glyph: copied ? "󰄬" : "󰆏"
+    label: copied ? "Copied" : "Copy"
+    onClicked: {
+      sourcesFooter.answer.copyText(sourcesFooter.copyable)
+      copied = true
+      copiedReset.restart()
+    }
+    Timer { id: copiedReset; interval: 1600; onTriggered: copyButton.copied = false }
+  }
   Rectangle {
     id: sourcesChip
     visible: sourcesFooter.sites.length > 0

@@ -624,6 +624,75 @@ Item {
       return b.text
     }).join("\n\n")
   }
+  // An answer as text, as Google's own Copy has it: its words line by line
+  // (lists as bullets), code as it is, a table's rows, a quiz whole (each
+  // question, its options and hint, then the answer key), Google's choices,
+  // places, products and files by name; pictures left out.
+  // Links as Google's Copy has them: a linked name with its address after
+  // it ("Rome (https://…)"), each paragraph's sources after it, numbered
+  // through the answer ("[1] (https://…)").
+  function copyable(list) {
+    var out = [], numbers = {}, next = 1
+    function linked(b) {
+      var line = b.text || "", from = 0
+      ;(b.links || []).forEach(function(l) {
+        if (!l.text || !l.href) return
+        var at = line.indexOf(l.text, from)
+        if (at < 0) return
+        var put = l.text + " (" + l.href + ")"
+        line = line.slice(0, at) + put + line.slice(at + l.text.length)
+        from = at + put.length
+      })
+      ;(b.cites || []).forEach(function(c) {
+        if (!c.href) return
+        if (!numbers[c.href]) numbers[c.href] = next++
+        line += " [" + numbers[c.href] + "] (" + c.href + ")"
+      })
+      return line
+    }
+    ;(list || []).forEach(function(b) {
+      var k = b.kind
+      if (k === "heading") { if (out.length) out.push(""); out.push(linked(b)) }
+      else if (k === "item") out.push("    ".repeat(b.level || 0) + (b.marker || "\u2022") + " " + linked(b))
+      else if (/^(text|quote|math)$/.test(k)) out.push(linked(b))
+      else if (k === "code") { out.push(""); out.push(b.text); out.push("") }
+      else if (k === "table") (b.rows || []).forEach(function(r) { out.push(r.join("\t")) })
+      else if (k === "quiz") {
+        if (b.title) { out.push(""); out.push(b.title) }
+        var qs = b.questions || []
+        qs.forEach(function(q, i) {
+          out.push("")
+          out.push((i + 1) + ".")
+          out.push(q.text)
+          ;(q.options || []).forEach(function(o) { out.push(o.letter + ") " + o.text) })
+          if (q.hint) { out.push("Hint:"); out.push(q.hint) }
+        })
+        if (qs.length) {
+          out.push("")
+          out.push("Answer key")
+          out.push("")
+          qs.forEach(function(q, i) {
+            var right = (q.options || [])[q.answer]
+            if (!right) return
+            out.push((i + 1) + ". " + right.letter + ") " + right.text)
+            if (right.feedback) out.push("\u2022 " + right.feedback)
+          })
+        }
+      }
+      else if (k === "choices") (b.questions || []).forEach(function(q) {
+        out.push(q.text)
+        ;(q.options || []).forEach(function(o) { out.push("\u2022 " + o) })
+      })
+      else if (k === "places") (b.items || []).forEach(function(p) {
+        out.push([p.name, p.rating ? "\u2605 " + p.rating : "", p.category, p.info].filter(function(x) { return x }).join(" \u00b7 "))
+      })
+      else if (k === "products") (b.items || []).forEach(function(p) {
+        out.push(p.title + (p.price ? " \u2014 " + p.price : "") + (p.store ? " (" + p.store + ")" : ""))
+      })
+      else if (k === "file") out.push(b.name || b.title || "")
+    })
+    return out.join("\n").replace(/\n{3,}/g, "\n\n").trim()
+  }
   function handleOverview(result) {
     // The account's conversations (the menu's, and the title): the page's
     // first ones merged into those loaded further down (see moreThreads).
@@ -723,7 +792,8 @@ Item {
       if ((t.photos || []).length) rows.push({ kind: "photos", photos: t.photos, turn: k })
       if ((t.links || []).length) rows.push({ kind: "links", links: t.links, turn: k })
       ;(t.blocks || []).forEach(function(b) { rows.push(Object.assign({}, b, { turn: k })) })
-      if (k < turnIndex) rows.push({ kind: "sources", sources: t.sources || [], blocks: (t.sources || []).length ? [] : t.blocks || [], turn: k })
+      if (k < turnIndex) rows.push({ kind: "sources", sources: t.sources || [], blocks: (t.sources || []).length ? [] : t.blocks || [],
+                                     copy: copyable(t.blocks), turn: k })
     }
     pastTurns.forEach(turn)
     turn({ asked: asked, pictures: turnIndex === 0 ? ask.questionImages || [] : [], blocks: blocks, photos: images, links: links }, turnIndex)
@@ -1857,6 +1927,7 @@ Item {
               live: false
               sources: block.kind === "sources" ? block.modelData.sources || [] : []
               blocks: block.kind === "sources" ? block.modelData.blocks || [] : []
+              copyable: block.kind === "sources" ? block.modelData.copy || "" : ""
               onOpened: answer.revealSources(turnSources)
             }
             CodeCard { answer: answerView; block: parent; width: parent.width }
@@ -1981,6 +2052,7 @@ Item {
           width: blockList.width
           sources: answer.sources
           blocks: answer.blocks
+          copyable: answer.copyable(answer.blocks)
           onOpened: answer.revealSources(sourcesFooter)
         }
         // A later turn's room: its message can sit at the top of the view,

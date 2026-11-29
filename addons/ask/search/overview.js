@@ -588,6 +588,15 @@
     }
     if (n.matches('a[href*="ai_overviews"]')) return;                       // "Learn more"
     if (isCite(n)) { if (cur) cur.cites.push(cite(n)); return }
+    // A link in the words (a name Google links to its search, a site): its
+    // words as ever, and the link kept beside them, for a copy (as
+    // Google's own Copy puts it: "Rome (https://…)").
+    if (n.tagName === "A" && n.getAttribute("href") && !n.matches("a[data-pid]") && !n.querySelector("img, li, p, div, table")
+        && n.textContent.trim().length < 120) {
+      n.childNodes.forEach(walk);
+      if (cur) (cur.links = cur.links || []).push({ text: tidy(n.textContent), href: abs(n.getAttribute("href")) });
+      return;
+    }
     // aria-hidden marks citation chips, but also answer text waiting for its
     // reveal animation (which never runs offscreen): only small boxes are chips.
     if (n.getAttribute("aria-hidden") === "true" && !n.querySelector("li, pre, p, [role=heading]") && n.textContent.trim().length < 80) {
