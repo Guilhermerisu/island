@@ -34,11 +34,11 @@
   // overview.py's read_thread) the one `islandTurn` names.
   const boxes = [...document.querySelectorAll('[data-subtree~="aimc"]')];
   const turns = boxes.length;
-  const picked = typeof islandTurn === "number" && boxes[islandTurn] ? boxes[islandTurn] : boxes[turns - 1];
+  const answerRoot = typeof islandTurn === "number" && boxes[islandTurn] ? boxes[islandTurn] : boxes[turns - 1];
   // Google adds an answer's feedback buttons only once it's written (the
   // answer's: those after it, a conversation holding earlier ones).
   const answered = () => [...document.querySelectorAll("[aria-label]")].some(e => /^(Boa resposta|Resposta ruim|Good response|Bad response|Buena respuesta|Mala respuesta)$/i.test(e.getAttribute("aria-label").trim())
-      && (!picked || picked.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING));
+      && (!answerRoot || answerRoot.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING));
   // The conversations Google keeps for the account (its side bar's, in the
   // page even while it's shut: the latest ten), the one open marked; each
   // named by Google ("Water a Day, 1 of 300": its place in the list goes).
@@ -82,8 +82,17 @@
   // Google's "Generating image…" line, shown (it's set in the steps it
   // shows while it works, outside the answer's box, as it sets out to make
   // one; hidden once it's done).
-  const makingLine = () => [...document.querySelectorAll("body *")].find(e => !e.children.length
-    && /^(Gerando|Criando|Generating|Creating|Generando|Creando) imag/i.test(e.textContent.trim()) && e.getBoundingClientRect().width > 0);
+  // (Its words looked for in the page's text, then the element holding them
+  // checked: a leaf, its whole text the line, shown.)
+  const MAKING = /^(Gerando|Criando|Generating|Creating|Generando|Creando) imag/i;
+  const makingLine = () => {
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+      const e = t.parentElement;
+      if (MAKING.test(t.nodeValue.trim()) && e && !e.children.length && MAKING.test(e.textContent.trim()) && e.getBoundingClientRect().width > 0) return e;
+    }
+    return null;
+  };
   const none = () => {
     const line = makingLine();
     return JSON.stringify({ state: answered() ? "unreadable" : "none", turns, threads, thinking: thinking(),
@@ -103,8 +112,7 @@
   const REVIEWS = /^\([\d.,]+\s?(mil|mi|[KkMm])?\)$/i;
 
   // --- The answer's box ------------------------------------------------------
-  // The answer (its "aimc" box), widened to take in its source cards.
-  const answerRoot = picked;
+  // The answer: its "aimc" box (see answerRoot).
   if (!answerRoot || answerRoot.innerText.trim().length <= 40) return none();
   // Google asking to sign in for this (making images needs an account): its
   // own words, for the island to show with a sign-in button.
@@ -828,7 +836,8 @@
   // A box of big pictures and next to no words (a list item that's a row
   // of players' photos): its pictures, else none.
   const galleryPictures = n => {
-    if (!(n instanceof HTMLElement) || n === answerRoot || n.querySelector("li, p, table, [role=heading]") || n.innerText.trim().length > 40) return [];
+    // (Two at least, or no row: looked for before its words are.)
+    if (!(n instanceof HTMLElement) || n.getElementsByTagName("img").length < 2 || n === answerRoot || n.querySelector("li, p, table, [role=heading]") || n.innerText.trim().length > 40) return [];
     return [...n.querySelectorAll("img")].filter(i => !i.closest('[data-src-id], [data-ignore-copy], a[aria-label], a[data-pid], [data-artifact-type="map"], [id^="aim-img-"], [data-im]')
       && (i.naturalWidth >= 120 || i.getBoundingClientRect().width >= 80) && img(i));
   };

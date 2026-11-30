@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import ".."
+import "google/tones.js" as Tones
 
 // Ask: text typed in the launcher is searched on Google, and the search's AI
 // Overview shown in the island (the default; see search/overview.py), or sent
@@ -65,8 +66,8 @@ Addon {
     interval: 3000
     repeat: true
     onTriggered: {
-      if (Date.now() - askAddon.installStarted > 15 * 60000) { askAddon.installing = false; return }
-      if (!webkitCheck.running) webkitCheck.running = true
+      if (Date.now() - askAddon.installStarted > 15 * 60000) askAddon.installing = false
+      else askAddon.recheckWebkit()
     }
   }
   readonly property var chosen: providers[addon.option("with")] || providers.google
@@ -123,18 +124,18 @@ Addon {
   // the way; once signed in, the answer comes back, searched again.
   function signIn() {
     host.view = "rest"
-    runAccountJob(signedIn ? ["--add-account"] : ["--signin", question || "google"], function(out) {
-      // Signed in (not just a window closed): the answer, searched again.
-      if (/"signed-in"/.test(out)) askAddon.reopen()
-    })
+    runAccountJob(signedIn ? ["--add-account"] : ["--signin", question || "google"], reopenSignedIn)
   }
   // A remembered account whose session ended: its sign-in, its email in.
   function signInAs(email) {
     host.view = "rest"
-    runAccountJob(["--add-account", email], function(out) { if (/"signed-in"/.test(out)) askAddon.reopen() })
+    runAccountJob(["--add-account", email], reopenSignedIn)
   }
   // The answer to the last question, searched anew.
   function reopen() { if (question) search() }
+  // A sign-in's end: signed in (not just a window closed), the answer
+  // searched again.
+  function reopenSignedIn(out) { if (/"signed-in"/.test(out)) reopen() }
   // Google signs out only all accounts at once.
   function signOut() { host.addons.setOption("ask", "googleAccount", 0); runAccountJob(["--signout"]) }
   function switchAccount(index) { host.addons.setOption("ask", "googleAccount", index) }
@@ -189,17 +190,27 @@ Addon {
   // Google's hub (see AnswerView's hub): the `answer` keybinding with
   // nothing under way.
   signal hubRequested()
-  readonly property bool hasHub: provider && provider.cli === "google"
+  // Asking Google (the hub, pictures, conversations are its own).
+  readonly property bool google: provider && provider.cli === "google"
   // Pictures pasted into the launcher's search go with the question: only
   // to Google (see SearchField's takesImages).
-  readonly property bool takesPictures: provider && provider.cli === "google"
+  readonly property bool takesPictures: google
   function openHub() {
     hubRequested()
     host.view = "answer"
   }
+  // The `answer` keybinding (see Island.qml): the answer shown, to the
+  // background (never closed by it: the hub, empty, just closes); one in
+  // the background, shown; none, Google's hub (a conversation to start).
+  function toggleAnswer() {
+    if (host.view === "answer") backgroundRequested()
+    else if (answerState) host.view = "answer"
+    else if (google) openHub()
+  }
   // The answer's state (set by AnswerView): "working", "done", or "" (none).
   property string answerState: ""
   halo: host.view === "answer" ? "" : answerState
+  haloTones: Tones.google
   function haloClicked() { host.view = "answer" }
   readonly property int keptFor: 30 * 60 * 1000
   function search() {

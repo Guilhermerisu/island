@@ -1,4 +1,5 @@
 import QtQuick
+import "tones.js" as Tones
 
 // Three dots pulsing in turn, in Google's colours, each going round all
 // four (blue, red, yellow, green) a step behind the one before, so the
@@ -8,9 +9,6 @@ Row {
   id: dots
   property bool running: false
   spacing: 6
-  // Google's interface tones, as the island's ring has them (see
-  // IslandHalo).
-  readonly property var tones: ["#1a73e8", "#d93025", "#f9ab00", "#1e8e3e"]
   // How far round the colours have come: one step a beat.
   property real turn: 0
   NumberAnimation on turn {
@@ -23,7 +21,7 @@ Row {
     // Held on each colour most of the beat, eased into the next.
     f = f < 0.6 ? 0 : (f - 0.6) / 0.4
     f = f * f * (3 - 2 * f)
-    return Qt.tint(tones[i], Qt.alpha(tones[(i + 1) % 4], f))
+    return Qt.tint(Tones.google[i], Qt.alpha(Tones.google[(i + 1) % 4], f))
   }
   Repeater {
     model: 3

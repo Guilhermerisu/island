@@ -11,8 +11,6 @@ Item {
   required property var answer
   required property var block
   id: card
-  visible: block.kind === "table"
-  width: parent.width
   readonly property var theme: answer.host.theme
   readonly property real pad: 14
   // The table's own width: its columns at about a letter's width each (40
@@ -28,7 +26,7 @@ Item {
     return sum
   }
   readonly property bool wide: flick.contentWidth > flick.width + 1
-  height: visible ? table.height + 12 + (wide ? lane.height : 0) : 0
+  height: table.height + 12 + (wide ? lane.height : 0)
 
   Rectangle {
     anchors.fill: parent

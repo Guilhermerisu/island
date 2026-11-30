@@ -10,6 +10,16 @@ import "../../../components"
 // the pointer (the middle); ⟲ puts it back.
 Rectangle {
   id: graph
+  // The pointer's reading: a name ("x", "y") and its value.
+  component ReadoutName: Text {
+    color: graph.theme.secondary
+    font.family: graph.theme.textFontFamily
+    font.pixelSize: graph.theme.size.callout
+  }
+  component ReadoutValue: ReadoutName {
+    color: graph.theme.text
+    font.weight: Font.Medium
+  }
   required property var answer
   required property var block
   readonly property var theme: answer.host.theme
@@ -27,9 +37,8 @@ Rectangle {
   // Its formula not in the answer's words yet (still coming): its place
   // held, pulsing, as a picture still to come is (see Picture).
   readonly property bool waiting: !fn && answer.busy && (block.modelData.turn || 0) === answer.turnIndex
-  visible: block.kind === "graph" && (!!fn || waiting)
-  width: parent.width
-  height: visible ? 360 : 0
+  readonly property bool shown: !!fn || waiting
+  height: shown ? 360 : 0
   Rectangle {
     id: placeholder
     anchors.fill: parent
@@ -290,7 +299,6 @@ Rectangle {
         border.color: graph.theme.solid("raised")
       }
       Rectangle {
-        id: readout
         // Beside the point, on the side with room.
         x: plot.hx + 14 + width > plot.width ? plot.hx - 14 - width : plot.hx + 14
         y: Math.max(0, Math.min(plot.height - height, (plot.hy >= 0 && plot.hy <= plot.height ? plot.hy : plot.height / 2) - height / 2))
@@ -306,23 +314,10 @@ Rectangle {
           columns: 2
           columnSpacing: 10
           rowSpacing: 3
-          Repeater {
-            model: [["x", plot.waves ? plot.figure(Number((plot.hxValue / Math.PI).toFixed(2))) + "π" : plot.figure(plot.hxValue)],
-                    ["y", plot.figure(plot.hyValue)]]
-            delegate: Repeater {
-              required property var modelData
-              model: modelData
-              delegate: Text {
-                required property string modelData
-                required property int index
-                text: modelData
-                color: index === 0 ? graph.theme.secondary : graph.theme.text
-                font.family: graph.theme.textFontFamily
-                font.pixelSize: graph.theme.size.callout
-                font.weight: index === 0 ? Font.Normal : Font.Medium
-              }
-            }
-          }
+          ReadoutName { text: "x" }
+          ReadoutValue { text: plot.waves ? plot.figure(Number((plot.hxValue / Math.PI).toFixed(2))) + "π" : plot.figure(plot.hxValue) }
+          ReadoutName { text: "y" }
+          ReadoutValue { text: plot.figure(plot.hyValue) }
         }
       }
     }

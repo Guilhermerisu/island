@@ -3,7 +3,7 @@ import QtQuick.Effects
 import QtQuick.Shapes
 import "Squircle.js" as Squircle
 
-// A ring of Google's colours around the island, for an addon working in the
+// A ring of the addon's colours (its haloTones) around the island, for an addon working in the
 // background (see Addon's `halo`). Working: turning. Done: a quick burst
 // round, then slowing right down, to a turn so slow it's hardly seen (but
 // never still) while it waits to be looked at. Laid under the island and a
@@ -61,11 +61,12 @@ Item {
     topLeft: frame.top > 0 ? frame.top + rim : 0, topRight: frame.top > 0 ? frame.top + rim : 0,
     bottomLeft: frame.radius + rim, bottomRight: frame.radius + rim }), 0.6)
 
-  // Google's colours as its own spinner has them: mostly blue, red, yellow
-  // and green each a short stretch, with little blending between (blended,
-  // they made oranges, limes and teals), in the deeper tones of Google's
-  // own interface (its logo's are too loud as a ring).
-  readonly property var tones: ({ blue: "#1a73e8", red: "#d93025", yellow: "#f9ab00", green: "#1e8e3e" })
+  // Its four colours (see Addon's `haloTones`; the island's accent when it
+  // has none), as Google's spinner has its own: mostly the first, each of
+  // the others a short stretch, with little blending between (blended,
+  // they make in-between hues).
+  property var tones: []
+  readonly property var ring: tones.length === 4 ? tones : [theme.accent, theme.accent, theme.accent, theme.accent]
 
   // The island's outline, grown, filled with `gradient` (under the island:
   // only the rim shows).
@@ -105,16 +106,16 @@ Item {
       centerX: ring.width / 2
       centerY: ring.height / 2
       angle: halo.angle
-      GradientStop { position: 0.00; color: halo.tones.blue }
-      GradientStop { position: 0.15; color: halo.tones.blue }
-      GradientStop { position: 0.20; color: halo.tones.red }
-      GradientStop { position: 0.36; color: halo.tones.red }
-      GradientStop { position: 0.41; color: halo.tones.yellow }
-      GradientStop { position: 0.57; color: halo.tones.yellow }
-      GradientStop { position: 0.62; color: halo.tones.green }
-      GradientStop { position: 0.78; color: halo.tones.green }
-      GradientStop { position: 0.83; color: halo.tones.blue }
-      GradientStop { position: 1.00; color: halo.tones.blue }
+      GradientStop { position: 0.00; color: halo.ring[0] }
+      GradientStop { position: 0.15; color: halo.ring[0] }
+      GradientStop { position: 0.20; color: halo.ring[1] }
+      GradientStop { position: 0.36; color: halo.ring[1] }
+      GradientStop { position: 0.41; color: halo.ring[2] }
+      GradientStop { position: 0.57; color: halo.ring[2] }
+      GradientStop { position: 0.62; color: halo.ring[3] }
+      GradientStop { position: 0.78; color: halo.ring[3] }
+      GradientStop { position: 0.83; color: halo.ring[0] }
+      GradientStop { position: 1.00; color: halo.ring[0] }
     }
   }
   Glowing { source: ring }

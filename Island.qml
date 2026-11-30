@@ -546,16 +546,12 @@ Item {
     function wallpapers(): string { return root.toggleView("wallpapers") }
     function apps(): string { return root.toggleView("apps") }
     function power(): string { return root.toggleView("power") }
-    // Ask AI's, while that addon is enabled (see addons/ask).
-    // The answer in the background (see AskAddon): shown; none, Google's
-    // hub (a conversation to start); open, back to the background (never
-    // closed by it: the hub, empty, just closes).
+    // Ask AI's, while that addon is enabled (see addons/ask): its answer
+    // shown, sent to the background, or Google's hub (see AskAddon's
+    // toggleAnswer).
     function answer(): string {
       var ask = root.addons.root("ask")
-      if (!ask || root.viewHeld) return root.view
-      if (root.view === "answer") ask.backgroundRequested()
-      else if (ask.answerState) root.view = "answer"
-      else if (ask.hasHub) ask.openHub()
+      if (ask && !root.viewHeld) ask.toggleAnswer()
       return root.view
     }
     function ask(question: string): string {
@@ -804,6 +800,7 @@ Item {
           theme: root.theme
           shape: island
           phase: root.addons.halo && !root.surfaceOpen ? root.addons.halo.halo : ""
+          tones: root.addons.halo ? root.addons.halo.haloTones : []
         }
 
         NotchEar { shape: island }

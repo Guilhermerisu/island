@@ -13,8 +13,6 @@ Column {
   // delegate: its modelData and kind).
   required property var answer
   required property var block
-  visible: block.kind === "places"
-  width: parent.width
   spacing: 8
   Repeater {
     model: block.kind === "places" ? (block.modelData.items || []) : []

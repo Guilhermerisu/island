@@ -12,12 +12,10 @@ Item {
   required property var answer
   required property var block
   id: shelf
-  visible: block.kind === "products"
-  width: parent.width
   readonly property var items: block.kind === "products" ? (block.modelData.items || []) : []
   readonly property real tileWidth: (width - 3 * 10) / 3.3
   readonly property bool notes: items.some(function(i) { return !!i.note })
-  height: visible ? Math.round(tileWidth * 0.75) + (notes ? 124 : 90) : 0
+  height: Math.round(tileWidth * 0.75) + (notes ? 124 : 90)
   ListView {
     id: shelfList
     anchors.fill: parent

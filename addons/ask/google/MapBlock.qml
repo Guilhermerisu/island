@@ -12,8 +12,6 @@ Column {
   // delegate: its modelData and kind).
   required property var answer
   required property var block
-  visible: block.kind === "map"
-  width: parent.width
   spacing: 8
   ClippingRectangle {
     id: mapPicture

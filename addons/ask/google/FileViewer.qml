@@ -216,7 +216,7 @@ PanelWindow {
           }
           Rectangle { width: 1; height: 20; anchors.verticalCenter: parent.verticalCenter; color: viewer.theme.fill("strong") }
           // (Not for a file of the user's own, attached.)
-          FileDownloadButton { visible: !!viewer.file && !viewer.file.attached; answer: viewer.answer; file: viewer.file }
+          DownloadButton { visible: !!viewer.file && !viewer.file.attached; answer: viewer.answer; file: viewer.file }
           IconButton {
             answer: viewer.answer
             glyph: "󰅖"

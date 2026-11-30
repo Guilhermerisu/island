@@ -1,8 +1,8 @@
 """Google's AI answer for a search (AI Mode), read off the page in a hidden web view.
 
 The answer only exists on the rendered page (Google builds it with
-JavaScript), so the search is loaded in WebKitGTK, the web engine Omarchy
-already ships (Aether uses it), drawn offscreen: no window ever opens, and no
+JavaScript), so the search is loaded in WebKitGTK, the web engine
+(webkit2gtk-4.1, installed from Ask's settings when it's missing), drawn offscreen: no window ever opens, and no
 browser is driven by automation. overview.js reads the answer off the page;
 the same search is one click away in the user's own browser, at "url".
 Every page goes out by one address (see one_address_proxy).
@@ -43,8 +43,6 @@ Every page goes out by one address (see one_address_proxy).
       Google's check: hidden unless Google asks it (then in a window for
       the user to answer); let through, prints {"state": "verified"}, then
       the answer, as a search does
-
-ISLAND_SEARCH_DEBUG=1 prints timings to stderr.
 """
 
 import base64
@@ -67,7 +65,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TIMEOUT = 30
 TIMEOUT_MAKING = 120
 TIMEOUT_THINKING = 60
-T0 = time.time()
 BROWSER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
 
 # Nothing Google answers is kept: asked again, it's searched again. Only an
@@ -79,11 +76,6 @@ PICTURE_MAX = 900 << 10
 ICON_MAX = 64 << 10
 MADE_MAX = 2800 << 10                # an image Google made, at full size
 PHOTOS = 10
-
-
-def mark(what):
-    if os.environ.get("ISLAND_SEARCH_DEBUG"):
-        print("[time] %5.2fs %s" % (time.time() - T0, what), file=sys.stderr, flush=True)
 
 
 def emit(result):
@@ -459,6 +451,35 @@ def file_name(header, title, kind):
     return name[:120]
 
 
+def load_webkit():
+    """WebKitGTK, for pages drawn offscreen: (GLib, Gtk, WebKit2). Offscreen
+    there's no GL context for WebKit's GPU compositing, so it draws in
+    software (it can't start offscreen otherwise). Raises ImportError or
+    ValueError when it isn't installed."""
+    os.environ.setdefault("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
+    os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("WebKit2", "4.1")
+    from gi.repository import GLib, Gtk, WebKit2
+    return GLib, Gtk, WebKit2
+
+
+def offscreen_view(Gtk, WebKit2, view=None):
+    """`view` (a new one in the island's profile when None; one already
+    shown elsewhere moves) in an offscreen window a desktop's size: Google
+    lays its pages out as on one (its side bar too). (view, window)."""
+    window = Gtk.OffscreenWindow()
+    window.set_default_size(1200, 900)
+    if view is None:
+        view = WebKit2.WebView.new_with_context(webkit_context(WebKit2))
+    elif view.get_parent():
+        view.get_parent().remove(view)
+    window.add(view)
+    window.show_all()
+    return view, window
+
+
 def run_quiet(argv, timeout):
     """A tool's output, or "" if it fails or takes too long."""
     import subprocess
@@ -594,7 +615,6 @@ def fetch_file_early(poll, block):
     pool = ThreadPoolExecutor(max_workers=1)
     early[href] = pool.submit(keep_file, dict(block), poll.get("folder") or turn_folder(0))
     pool.shutdown(wait=False)
-    mark("file seen: fetching")
 
 
 def keep_files(result, folder, early=None):
@@ -617,7 +637,6 @@ def keep_files(result, folder, early=None):
         block.update({k: v for k, v in got.items() if k in ("path", "name", "size", "type", "preview", "tooLarge")})
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(kept, files))
-    mark("files kept")
 
 
 # --- The search ----------------------------------------------------------------
@@ -764,13 +783,8 @@ def webkit_context(WebKit2):
 def to_empty_workspace(GLib):
     """Once this process's window is up, move it to the first empty
     workspace (counting up from 1) and go there with it, as links do."""
-    import subprocess
-
     def hypr(*args):
-        try:
-            return subprocess.run(["hyprctl", *args], capture_output=True, text=True, timeout=3).stdout
-        except (OSError, subprocess.TimeoutExpired):
-            return ""
+        return run_quiet(["hyprctl", *args], 3)
     tries = [0]
 
     def look():
@@ -801,20 +815,10 @@ def verify(query, light=False, account=None):
     all: the island asks again, on a page of its own, which the pass holds
     for (it holds for the address it was answered from: see
     one_address_proxy)."""
-    # Offscreen, as the searches (see main): drawn in software.
-    os.environ.setdefault("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
-    os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
-    import gi
-    gi.require_version("Gtk", "3.0")
-    gi.require_version("WebKit2", "4.1")
-    from gi.repository import GLib, Gtk, WebKit2
-
+    # Offscreen, as the searches (see main).
+    GLib, Gtk, WebKit2 = load_webkit()
     Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", not light)
-    view = WebKit2.WebView.new_with_context(webkit_context(WebKit2))
-    hidden = Gtk.OffscreenWindow()
-    hidden.set_default_size(1200, 900)
-    hidden.add(view)
-    hidden.show_all()
+    view, hidden = offscreen_view(Gtk, WebKit2)
     seen = {"passed": False, "window": None, "retried": False}
 
     def on_search(view_):
@@ -936,19 +940,8 @@ def offscreen_page(url, script, wait=8, arguments=None):
     """Loads a page in the island's profile, offscreen, and returns
     `script`'s string result once it's loaded (or None); with `arguments`
     (strings), `script` is an async function's body, run with them."""
-    os.environ.setdefault("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
-    os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
-    import gi
-    gi.require_version("Gtk", "3.0")
-    gi.require_version("WebKit2", "4.1")
-    from gi.repository import GLib, Gtk, WebKit2
-    view = WebKit2.WebView.new_with_context(webkit_context(WebKit2))
-    window = Gtk.OffscreenWindow()
-    # (A desktop's window, as the searches': Google lays out its side bar
-    # for one.)
-    window.set_default_size(1200, 900)
-    window.add(view)
-    window.show_all()
+    GLib, Gtk, WebKit2 = load_webkit()
+    view, window = offscreen_view(Gtk, WebKit2)
     out = {"value": None}
 
     def done(view_, task):
@@ -985,17 +978,8 @@ def forget_threads(home, first):
     """Conversations deleted on Google (see FORGET_THREAD), one after
     another on one offscreen page: `first`, then each id read from stdin
     till "done" (or its end); {"state": "forgot", "id", "ok"} for each."""
-    os.environ.setdefault("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
-    os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
-    import gi
-    gi.require_version("Gtk", "3.0")
-    gi.require_version("WebKit2", "4.1")
-    from gi.repository import GLib, Gtk, WebKit2
-    view = WebKit2.WebView.new_with_context(webkit_context(WebKit2))
-    window = Gtk.OffscreenWindow()
-    window.set_default_size(1200, 900)
-    window.add(view)
-    window.show_all()
+    GLib, Gtk, WebKit2 = load_webkit()
+    view, window = offscreen_view(Gtk, WebKit2)
     loaded = {"done": False}
 
     def on_load(view_, event):
@@ -1148,8 +1132,6 @@ def sign_in(query, email=""):
     def on_load(view_, event):
         where = urllib.parse.urlparse(view_.get_uri() or "")
         host = where.hostname or ""
-        if event == WebKit2.LoadEvent.FINISHED:
-            mark("sign-in page %s%s" % (host, where.path))
         # The account picked, as Google names it on the way back (authuser).
         picked = urllib.parse.parse_qs(where.query).get("authuser")
         if seen["signing"] and picked and picked[0].isdigit():
@@ -1279,10 +1261,7 @@ def read_answer(query, light, account, url, view=None, images=(), thread=None):
     the account's conversations, whole (see read_thread). Then the page
     stays open while the island shows it, for the conversation to go on
     (see converse)."""
-    import gi
-    gi.require_version("Gtk", "3.0")
-    gi.require_version("WebKit2", "4.1")
-    from gi.repository import GLib, Gtk, WebKit2
+    GLib, Gtk, WebKit2 = load_webkit()
 
     with open(os.path.join(HERE, "overview.js"), encoding="utf-8") as f:
         reader = ("location.pathname.startsWith('/sorry') ? JSON.stringify({state: 'blocked'}) : "
@@ -1297,14 +1276,7 @@ def read_answer(query, light, account, url, view=None, images=(), thread=None):
     Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", not light)
     # A desktop's window (Google lays the answer out as on one); a page
     # already open (see verify) moves into it.
-    window = Gtk.OffscreenWindow()
-    window.set_default_size(1200, 900)
-    if view is None:
-        view = WebKit2.WebView.new_with_context(webkit_context(WebKit2))
-    elif view.get_parent():
-        view.get_parent().remove(view)
-    window.add(view)
-    window.show_all()
+    view, window = offscreen_view(Gtk, WebKit2, view)
 
     fresh_poll = {"shape": None, "still": 0, "waited": 0, "started": False, "last": None, "final": None, "making": False, "thinking": False, "told": "", "files": {}, "shown": None}
     poll = dict(fresh_poll, t0=time.time(), folder=turn_folder(0))
@@ -1392,7 +1364,6 @@ def read_answer(query, light, account, url, view=None, images=(), thread=None):
                     if block.get("kind") == "map":
                         block["src"] = drawn
                         break
-            mark("map %s" % ("sharp" if drawn.startswith("data:") else "as the page has it"))
             end()
         view.call_async_javascript_function(MAP_SCRIPT, -1, None, None, None, None, done)
         # Never held up by it: the answer goes with the page's map.
@@ -1417,7 +1388,6 @@ def read_answer(query, light, account, url, view=None, images=(), thread=None):
         # An image being made: the island shows that while it waits.
         if result.get("generating") and not poll["making"]:
             poll["making"] = True
-            mark("making an image")
             # With the answer so far (its text, where the image will be), so
             # the island shows it now; pictures and icons come with the end.
             # Only the image's place for now: its text ("Here's the image")
@@ -1430,7 +1400,6 @@ def read_answer(query, light, account, url, view=None, images=(), thread=None):
             finish(result)
         elif result.get("state") == "ok":
             if poll["shape"] is None:
-                mark("answer begun")
                 poll["begun"] = time.time()
             # (Its photos too: Google adds the carousel's one by one, after
             # the words can be all there.)
@@ -1466,7 +1435,6 @@ def read_answer(query, light, account, url, view=None, images=(), thread=None):
             # at most.
             fallback = max(40, settle) if result.get("done") else max(133, settle)
             if not quizzing and (((result.get("done") or shape[1] > 0) and poll["still"] >= settle) or poll["still"] >= fallback):
-                mark("answer done")
                 finish(result)
             # The answer so far, each time it grows: its carousel, map and
             # cards found by their place on the page (their pictures may
@@ -1497,7 +1465,6 @@ def read_answer(query, light, account, url, view=None, images=(), thread=None):
             note = result.get("thinking") or ""
             if poll["thinking"] and note and note != poll.get("told"):
                 poll["told"] = note
-                mark("google: %s" % note)
                 emit({"state": "generating", "thinking": True,
                       "blocks": [{"kind": "making", "text": "", "cites": []}], "url": url})
             if poll["waited"] > (TIMEOUT_MAKING / 0.15 if poll["thinking"] else 80):
@@ -1510,7 +1477,6 @@ def read_answer(query, light, account, url, view=None, images=(), thread=None):
         return True
 
     def on_load(view_, event):
-        mark("page %s" % event.value_nick)
         # Sent on to Google's check (a reply's page can be, as a search's):
         # said at once, rather than read as an answer that never comes.
         if event == WebKit2.LoadEvent.COMMITTED and urllib.parse.urlparse(view_.get_uri() or "").path.startswith("/sorry"):
@@ -1549,7 +1515,6 @@ def read_answer(query, light, account, url, view=None, images=(), thread=None):
                 how = view_.call_async_javascript_function_finish(task).to_string()
             except GLib.Error as e:
                 how = str(e)
-            mark("pictures %s" % how)
             if how != "sent":
                 finish({"state": "error", "error": "Couldn't put the pictures to Google"})
                 return
@@ -1669,7 +1634,6 @@ def read_answer(query, light, account, url, view=None, images=(), thread=None):
             # One of the account's conversations deleted, on Google (see
             # FORGET_THREAD); the list told again after.
             gone = run_js_async(view, FORGET_THREAD, {"id": command[len("forget "):].strip()}, GLib, Gtk)
-            mark("forget %s" % gone)
             emit({"state": "forgot", "id": command[len("forget "):].strip(), "ok": gone == "deleted"})
             continue
         elif command.startswith("period "):
@@ -1683,7 +1647,6 @@ def read_answer(query, light, account, url, view=None, images=(), thread=None):
             except ValueError:
                 continue
             moved = run_js_async(view, CHART_PERIOD, {"turn": str(at), "index": str(index), "key": key}, GLib, Gtk)
-            mark("period %s: %s" % (key, moved))
             try:
                 read = json.loads(run_js(script_for(at)) or "{}")
             except ValueError:
@@ -1719,7 +1682,6 @@ def read_answer(query, light, account, url, view=None, images=(), thread=None):
                 asked = run_js_async(view, ASK_WITH_PICTURES, {"pictures": uris, "text": words}, GLib, Gtk)
             else:
                 asked = run_js_async(view, REPLY, {"text": words}, GLib, Gtk)
-            mark("reply %s" % asked)
             if asked != "sent":
                 emit({"state": "error", "error": "Couldn't reach Google's conversation", "url": url})
                 continue
@@ -1774,8 +1736,7 @@ def run_js_async(view, code, arguments, GLib, Gtk):
 
 # A reply in the conversation: put in Google's own question box (its
 # textarea, the page's only one shown), and sent.
-REPLY = """
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+REPLY = SLEEP + """
 let box = null;
 for (let t = 0; t < 50 && !box; t++) {
   box = [...document.querySelectorAll("textarea")].find(e => e.getBoundingClientRect().width > 0);
@@ -2003,7 +1964,6 @@ def read_thread(thread, account, view, run_js, run_async, pause, script_for, pol
             same += 1
             if same >= 3:
                 break
-    mark("conversation open: %d answers" % count)
     read, threads = [], None
     for turn in range(count):
         try:
@@ -2029,7 +1989,6 @@ def read_thread(thread, account, view, run_js, run_async, pause, script_for, pol
         result.update(drop_unsaved(result))
         result.pop("state", None)
     turns = [result for _, result in read]
-    mark("conversation read")
     emit({"state": "conversation", "turns": turns, "url": home})
     tell_threads(threads)
     return {"state": "ok", "turns": count}
@@ -2037,8 +1996,7 @@ def read_thread(thread, account, view, run_js, run_async, pause, script_for, pol
 
 # The latest choices answered: each question's picks (by their values)
 # marked, then the button under them, once it's on, pressed.
-CHOOSE = """
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+CHOOSE = SLEEP + """
 const latest = [...document.querySelectorAll('[data-subtree~="aimc"]')].pop() || document;
 const questions = [...latest.querySelectorAll("[data-question]")];
 JSON.parse(picks).forEach((values, i) => {
@@ -2135,7 +2093,6 @@ def deliver(url, poll, folder):
             # Pictures not saved don't go out as addresses (the island shows
             # files only): left out.
             result = drop_unsaved(result)
-    mark("answer sent")
     emit(result)
     tell_threads(threads)
     return result
@@ -2233,19 +2190,11 @@ def main(argv):
         return 1
     _lock = only_search()
 
-    # Offscreen there's no GL context for WebKit's GPU compositing: draw in
-    # software (WebKit can't start offscreen otherwise).
-    os.environ.setdefault("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
-    os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
     try:
-        import gi
-        gi.require_version("Gtk", "3.0")
-        gi.require_version("WebKit2", "4.1")
-        from gi.repository import GLib, Gtk, WebKit2
+        GLib, Gtk, WebKit2 = load_webkit()
     except (ImportError, ValueError) as e:
         emit({"state": "missing", "error": str(e), "url": url})
         return 0
-    mark("webkit loaded")
     # No network at all: said at once, rather than after a load times out.
     try:
         from gi.repository import Gio

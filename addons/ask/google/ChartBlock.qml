@@ -19,8 +19,6 @@ Column {
   required property var block
   readonly property var theme: answer.host.theme
   readonly property var info: block.kind === "chart" ? block.modelData : ({})
-  visible: block.kind === "chart"
-  width: parent.width
   spacing: 4
   topPadding: 4
   bottomPadding: 4

@@ -17,19 +17,9 @@ Rectangle {
   // an × to take it out.
   property bool takesImages: false
   readonly property var images: takesImages ? host.searchImages || [] : []
-  Process {
+  ClipboardPicture {
     id: picturePaste
-    // (Those over an hour old go first: the folder is in memory, and
-    // nothing else clears it before a reboot.)
-    command: ["sh", "-c", 'd="${XDG_RUNTIME_DIR:-/tmp}/island-images"; mkdir -p "$d"; find "$d" -type f -mmin +60 -delete; '
-      + 't=$(wl-paste --list-types 2>/dev/null | grep -m1 "^image/"); [ -n "$t" ] || exit 1; '
-      + 'f="$d/$(date +%s%N).${t#image/}"; wl-paste -n -t "$t" > "$f" && [ -s "$f" ] && echo "$f"']
-    stdout: StdioCollector {
-      onStreamFinished: {
-        var path = String(text || "").trim()
-        if (path && field.host.searchImages.length < 10) field.host.searchImages = field.host.searchImages.concat([path])
-      }
-    }
+    onPasted: function(path) { if (field.host.searchImages.length < 10) field.host.searchImages = field.host.searchImages.concat([path]) }
   }
 
   function clear() { input.text = "" }
@@ -76,8 +66,8 @@ Rectangle {
     clip: true
     Keys.onPressed: function(event) {
       // (A picture pasted: taken alongside; the text paste goes on as ever.)
-      if (field.takesImages && (event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_V && !picturePaste.running)
-        picturePaste.running = true
+      if (field.takesImages && (event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_V)
+        picturePaste.paste()
       field.keyPressed(event)
     }
     // Starts clear of the caret (1 px wide at the text's start) so the

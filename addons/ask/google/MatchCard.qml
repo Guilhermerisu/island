@@ -15,9 +15,7 @@ Rectangle {
   readonly property var teams: match.teams || []
   readonly property var scores: match.scores || []
   readonly property var goals: match.goals || []
-  visible: block.kind === "match"
-  width: parent.width
-  height: visible ? body.implicitHeight + 32 : 0
+  height: body.implicitHeight + 32
   radius: 16
   color: theme.fill("raised")
 

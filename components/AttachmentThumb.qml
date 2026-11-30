@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell.Widgets
+import "Pictures.js" as Pictures
 
 // A file attached to a question: a picture as a square thumbnail; any
 // other file (a PDF, a document) as a card, its mark in a box and its name.
@@ -16,11 +17,10 @@ Item {
   signal removed()
   // Clicked: to be opened (see AnswerView's openFile).
   signal opened()
-  readonly property bool card: !/\.(png|jpe?g|webp|gif|heic|heif)$/i.test(path)
+  readonly property bool card: !Pictures.isPicture(path)
   readonly property string name: path.split("/").pop()
 
   Rectangle {
-    id: face
     anchors.fill: parent
     radius: thumb.theme.px(10)
     color: thumb.theme.fill(faceHover.hovered && thumb.card ? "strong" : "raised")

@@ -13,8 +13,6 @@ Column {
   required property var answer
   required property var block
   readonly property var theme: answer.host.theme
-  visible: block.kind === "choices"
-  width: parent.width
   // Apart from the card above it, and each question from the one before.
   topPadding: choices.theme.px(16)
   spacing: choices.theme.px(20)

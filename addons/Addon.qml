@@ -21,7 +21,8 @@ import QtQuick
 //           IslandHalo), on the island at rest: turning while it
 //           works, a burst round and then hardly turning once done. A
 //           click on the resting clock (not a live activity) then calls
-//           haloClicked() (to show it).
+//           haloClicked() (to show it). `haloTones`: the ring's four
+//           colours (the island's accent without them).
 //   views   [{ name, width, padding, component }], each opened with
 //           `show <name>`; its item is on screen while host.view is name.
 //           An item with surfaceWidth, surfacePadding, or surfaceRadius
@@ -200,6 +201,7 @@ Item {
   property real pillRadius: 0
   function pillClicked() { host.view = "controls" }
   property string halo: ""
+  property var haloTones: []
   function haloClicked() {}
 
   property var views: []

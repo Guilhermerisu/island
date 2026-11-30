@@ -318,7 +318,6 @@ Item {
     }
   }
 
-  // An enabled addon's root by id, or null.
   // Whether an option shows, when the addon decides (its optionShown(key)).
   function optionShown(id, key) {
     var own = root(id)
@@ -338,6 +337,7 @@ Item {
     var own = root(id)
     if (own && own.buttonPressed) own.buttonPressed(key)
   }
+  // An enabled addon's root by id, or null.
   function root(id) {
     for (var i = 0; i < loaded.length; i++) if (loaded[i].addon.id === id) return loaded[i]
     return null

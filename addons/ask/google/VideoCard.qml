@@ -12,9 +12,7 @@ Rectangle {
   required property var block
   readonly property var theme: answer.host.theme
   readonly property var video: block.kind === "video" ? block.modelData : ({})
-  visible: block.kind === "video"
-  width: parent.width
-  height: visible ? 96 : 0
+  height: 96
   radius: 14
   color: theme.fill(cardHover.hovered ? "strong" : "raised")
   Behavior on color { MotionColorAnimation { theme: card.theme } }

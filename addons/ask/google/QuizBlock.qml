@@ -15,8 +15,6 @@ Column {
   required property var answer
   required property var block
   readonly property var theme: answer.host.theme
-  visible: block.kind === "quiz"
-  width: parent.width
   spacing: 14
 
   readonly property var questions: block.kind === "quiz" ? (block.modelData.questions || []) : []

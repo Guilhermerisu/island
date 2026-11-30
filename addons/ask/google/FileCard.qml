@@ -22,9 +22,8 @@ Rectangle {
   // Still being made or fetched: the answer shows "Generating file…" in its
   // place (see AnswerView).
   readonly property bool making: !kept && !tooLarge && answer.busy && block.live
-  visible: block.kind === "file" && !making
-  width: parent.width
-  height: visible ? 68 : 0
+  readonly property bool shown: !making
+  height: shown ? 68 : 0
   radius: 14
   color: theme.fill("raised")
 
@@ -88,7 +87,7 @@ Rectangle {
       label: card.preview || card.type === "pdf" ? "Preview" : "Open"
       onClicked: card.answer.openFile(card.file)
     }
-    FileDownloadButton {
+    DownloadButton {
       answer: card.answer
       anchors.verticalCenter: parent.verticalCenter
       visible: card.kept || (card.tooLarge && !!card.file.href)

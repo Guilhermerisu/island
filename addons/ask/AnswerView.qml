@@ -6,8 +6,8 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Widgets
 import "../../components"
+import "../../components/Pictures.js" as Pictures
 import "google"
-import "google/languages.js" as Languages
 
 // Answers to what's typed in the launcher. Google (the default): its AI Mode
 // answer read off the search (see search/overview.py), laid out as on its
@@ -37,7 +37,7 @@ Item {
 
   // Google's answer: its blocks, sources, pictures and quick web results, and
   // the search itself, to open in the browser.
-  readonly property bool google: provider && provider.cli === "google"
+  readonly property bool google: ask.google
   property var sources: []
   // Pictures from the answer, saved by overview.py to a folder in RAM.
   property var images: []
@@ -517,17 +517,9 @@ Item {
   // Pictures pasted into the reply box (Ctrl+V, 10 at most), sent with its
   // words (see overview.py's reply).
   property var replyImages: []
-  Process {
+  ClipboardPicture {
     id: replyPaste
-    command: ["sh", "-c", 'd="${XDG_RUNTIME_DIR:-/tmp}/island-images"; mkdir -p "$d"; find "$d" -type f -mmin +60 -delete; '
-      + 't=$(wl-paste --list-types 2>/dev/null | grep -m1 "^image/"); [ -n "$t" ] || exit 1; '
-      + 'f="$d/$(date +%s%N).${t#image/}"; wl-paste -n -t "$t" > "$f" && [ -s "$f" ] && echo "$f"']
-    stdout: StdioCollector {
-      onStreamFinished: {
-        var path = String(text || "").trim()
-        if (path && answer.replyImages.length < 10) answer.replyImages = answer.replyImages.concat([path])
-      }
-    }
+    onPasted: function(path) { if (answer.replyImages.length < 10) answer.replyImages = answer.replyImages.concat([path]) }
   }
   // Files attached from the user's own file chooser (the system's, through
   // its portal: whichever they have), from the reply box's clip: pictures
@@ -569,8 +561,6 @@ Item {
       Qt.callLater(function() { replyField.forceActiveFocus() })
     }
   }
-  // An attached file that isn't a picture (a PDF, a document).
-  function isDocument(path) { return !/\.(png|jpe?g|webp|gif|heic|heif)$/i.test(String(path || "")) }
   // The pictures of the turn Google's on (its message's), a later one's.
   property var askedPictures: []
   // A reply (the reply box's), asked on in the conversation; the page gone
@@ -637,7 +627,7 @@ Item {
     ask.questionImages = []
     clearFiles()
     run(["python3", ask.overviewScript]
-      .concat(ask.signedIn && ask.account ? ["--account", String(ask.account.index)] : [])
+      .concat(accountArgs())
       .concat(["--thread", id, host.theme.isLight ? "--light" : "--dark"]))
   }
   // A conversation read whole (see openThread): its turns, the last one
@@ -793,7 +783,7 @@ Item {
     if (provider.cli === "google") {
       searchUrl = "https://www.google.com/search?q=" + encodeURIComponent(question)
       command = ["python3", ask.overviewScript]
-        .concat(ask.signedIn && ask.account ? ["--account", String(ask.account.index)] : [])
+        .concat(accountArgs())
         .concat([].concat.apply([], (ask.questionImages || []).map(function(f) { return ["--image", f] })))
         .concat([host.theme.isLight ? "--light" : "--dark", question])
     } else if (provider.cli === "claude") {
@@ -821,13 +811,14 @@ Item {
     run(command)
   }
 
-  // One line of JSON from overview.py: the overview's blocks as plain text
-  // (headings on their own line, items as bullets, code indented), or why
-  // there's none.
   // Google's code colours, kept as they are, except any that would be hard to
   // read on the island's background (a "theme" look can be any colour):
   // that one is moved toward the island's text colour, step by step, only
   // until it reads (WCAG's 3:1 for highlighted text), so it keeps its hue.
+  // The account searches go as, for overview.py: its --account argument
+  // (none signed out), and its index (the first one's when there's none).
+  function accountArgs() { return ask.signedIn && ask.account ? ["--account", String(ask.account.index)] : [] }
+  function accountIndex() { return ask.account ? String(ask.account.index) : "0" }
   function readable(colour) {
     var theme = host.theme, c = Qt.color(colour)
     for (var k = 0; k < 12 && theme.contrastRatio(c, theme.background) < 3; k++)
@@ -835,16 +826,8 @@ Item {
     return c
   }
   function readableColours(rich) {
-    var theme = host.theme
-    return String(rich).replace(/color:(#[0-9a-fA-F]{6})/g, function(all, hex) {
-      var c = Qt.color(hex)
-      for (var k = 0; k < 12 && theme.contrastRatio(c, theme.background) < 3; k++)
-        c = Qt.tint(c, theme.withAlpha(theme.text, 0.15))
-      return "color:" + c.toString()
-    })
+    return String(rich).replace(/color:(#[0-9a-fA-F]{6})/g, function(all, hex) { return "color:" + readable(hex).toString() })
   }
-  // A code block's language as it's written (see google/languages.js).
-  function languageName(lang) { return Languages.name(lang) }
   // The blocks as plain text (the answer's text: what marks it answered):
   // items as bullets, code indented.
   function plainText(list) {
@@ -1216,7 +1199,7 @@ Item {
     threadsLoading = true
     if (pageOpen && runner.running) runner.write("threads " + count + "\n")
     else {
-      threadsJob.command = ["python3", ask.overviewScript, "--threads", ask.account ? String(ask.account.index) : "0", count]
+      threadsJob.command = ["python3", ask.overviewScript, "--threads", accountIndex(), count]
       threadsJob.running = true
     }
   }
@@ -1278,7 +1261,7 @@ Item {
     } else if (!forgetJob.running) {
       forgetJobFor = id
       forgetJobOpen = true
-      forgetJob.command = ["python3", ask.overviewScript, "--forget", ask.account ? String(ask.account.index) : "0", id]
+      forgetJob.command = ["python3", ask.overviewScript, "--forget", accountIndex(), id]
       forgetJob.running = true
     }
   }
@@ -1376,7 +1359,7 @@ Item {
   Process {
     id: verifier
     command: ["python3", answer.ask.overviewScript, "--verify"]
-      .concat(answer.ask.signedIn && answer.ask.account ? ["--account", String(answer.ask.account.index)] : [])
+      .concat(answer.accountArgs())
       .concat([answer.host.theme.isLight ? "--light" : "--dark", answer.question])
     stdout: SplitParser {
       onRead: function(line) {
@@ -1412,16 +1395,19 @@ Item {
     surface.wantsKeyboard = !away
     surface.closesOnOutsideClick = !away
   }
-  // Saves a picture (a file the search kept) to the Downloads folder, named
-  // by the time, with its type's extension.
   // Copies a picture (a file the search kept) to the clipboard, as an image
   // of its own type.
   function copyImage(file) {
     helper.command = ["sh", "-c", 'wl-copy --type "$(file -b --mime-type "$1")" < "$1"', "sh", file]
     helper.startDetached()
   }
+  // (The Downloads folder, as $d, made if it isn't there: the user's own,
+  // else ~/Downloads.)
+  readonly property string downloadsFolder: 'd=$(xdg-user-dir DOWNLOAD 2>/dev/null); [ -n "$d" ] && [ "$d" != "$HOME" ] || d="$HOME/Downloads"; mkdir -p "$d"; '
+  // Saves a picture (a file the search kept) to the Downloads folder, named
+  // by the time, with its type's extension.
   function saveImage(file) {
-    helper.command = ["sh", "-c", 'd=$(xdg-user-dir DOWNLOAD 2>/dev/null); [ -n "$d" ] && [ "$d" != "$HOME" ] || d="$HOME/Downloads"; mkdir -p "$d"; '
+    helper.command = ["sh", "-c", downloadsFolder
       + 'case $(file -b --mime-type "$1") in image/png) e=png;; image/webp) e=webp;; *) e=jpg;; esac; '
       + 'cp "$1" "$d/google-image-$(date +%Y%m%d-%H%M%S).$e"', "sh", file]
     helper.startDetached()
@@ -1433,7 +1419,7 @@ Item {
   function saveFile(file, name) { saveToDownloads('cp "$1" "$to"', file, name) }
   function saveFromUrl(url, name) { saveToDownloads('curl -sfL -o "$to.part" -- "$1" && mv "$to.part" "$to" || rm -f "$to.part"', url, name) }
   function saveToDownloads(how, from, name) {
-    helper.command = ["sh", "-c", 'd=$(xdg-user-dir DOWNLOAD 2>/dev/null); [ -n "$d" ] && [ "$d" != "$HOME" ] || d="$HOME/Downloads"; mkdir -p "$d"; '
+    helper.command = ["sh", "-c", downloadsFolder
       + 'base="${2%.*}"; ext="${2##*.}"; [ "$ext" = "$2" ] && ext="" || ext=".$ext"; to="$d/$2"; n=2; '
       + 'while [ -e "$to" ]; do to="$d/$base ($n)$ext"; n=$((n+1)); done; ' + how, "sh", from, name || "file"]
     helper.startDetached()
@@ -1465,7 +1451,7 @@ Item {
   function openFile(file) {
     if (!file) return
     if (typeof file === "string") {
-      if (!isDocument(file)) { expandedImage = file; return }
+      if (Pictures.isPicture(file)) { expandedImage = file; return }
       previewJob.command = ["python3", ask.overviewScript, "--preview", file]
       previewJob.running = true
       return
@@ -1568,7 +1554,7 @@ Item {
   function resume() {
     resuming = lastCommand
     run(["python3", ask.overviewScript]
-      .concat(ask.signedIn && ask.account ? ["--account", String(ask.account.index)] : [])
+      .concat(accountArgs())
       .concat(["--thread", verifyThread, host.theme.isLight ? "--light" : "--dark"]))
   }
   function copy() { copyText(text) }
@@ -2064,10 +2050,12 @@ Item {
             // till it's made: Google writes its closing words first.)
             readonly property bool holding: kind === "quiz" && !!modelData.loading && !(modelData.questions || []).length
             function passOn() { if (turn && !typing && !holding && answer.typingAt === index) answer.typingAt = index + 1 }
-            onHoldingChanged: Qt.callLater(passOn)
-            // (Next moment: passing it on changes what decides its turn.)
-            onTypingChanged: Qt.callLater(passOn)
-            onTurnChanged: { Qt.callLater(passOn); if (turn) open() }
+            // (Next moment: passing it on changes what decides its turn. A
+            // timer of the row's own: gone with it, never run after.)
+            Timer { id: passOnLater; interval: 0; onTriggered: block.passOn() }
+            onHoldingChanged: passOnLater.restart()
+            onTypingChanged: passOnLater.restart()
+            onTurnChanged: { passOnLater.restart(); if (turn) open() }
             // Whatever comes while searching (as Google writes, its end) is
             // written out; only a block from before (a conversation opened
             // whole) shows whole.
@@ -2236,7 +2224,7 @@ Item {
                         id: asked
                         required property string modelData
                         readonly property real tall: answer.host.theme.px(56)
-                        readonly property bool pdf: answer.isDocument(modelData)
+                        readonly property bool pdf: !Pictures.isPicture(modelData)
                         readonly property real shape: pdf ? 1 : askedImage.implicitHeight > 0 ? askedImage.implicitWidth / askedImage.implicitHeight : 1
                         height: tall
                         width: Math.round(tall * shape)
@@ -2367,19 +2355,35 @@ Item {
               copyable: block.kind === "sources" ? block.modelData.copy || "" : ""
               onOpened: answer.revealSources(turnSources)
             }
-            CodeCard { answer: answerView; block: parent; width: parent.width }
-            TableCard { answer: answerView; block: parent; width: parent.width }
-            PlaceCards { answer: answerView; block: parent; width: parent.width }
-            MapBlock { answer: answerView; block: parent; width: parent.width }
-            ProductShelf { answer: answerView; block: parent; width: parent.width }
-            GeneratedImage { answer: answerView; block: parent }
-            QuizBlock { answer: answerView; block: parent; width: parent.width }
-            ChoiceBlock { answer: answerView; block: parent; width: parent.width }
-            FileCard { answer: answerView; block: parent; width: parent.width }
-            VideoCard { answer: answerView; block: parent; width: parent.width }
-            ChartBlock { answer: answerView; block: parent; width: parent.width }
-            MatchCard { answer: answerView; block: parent; width: parent.width }
-            GraphBlock { answer: answerView; block: parent; width: parent.width }
+            // The block's card, by its kind: only that one made, for each
+            // row (a card with nothing to show yet, `shown` false, takes no
+            // room). A made image keeps its own width.
+            Loader {
+              id: card
+              readonly property var kinds: ({ code: codeCard, table: tableCard, places: placeCards, map: mapBlock,
+                                              products: productShelf, quiz: quizBlock, choices: choiceBlock, file: fileCard,
+                                              video: videoCard, chart: chartBlock, match: matchCard, graph: graphBlock })
+              width: parent.width
+              sourceComponent: kinds[block.kind] || null
+              visible: !!item && item.shown !== false
+            }
+            Loader {
+              sourceComponent: block.kind === "generated" ? generatedImage : null
+              visible: !!item && item.shown
+            }
+            Component { id: codeCard; CodeCard { answer: answerView; block: card.parent } }
+            Component { id: tableCard; TableCard { answer: answerView; block: card.parent } }
+            Component { id: placeCards; PlaceCards { answer: answerView; block: card.parent } }
+            Component { id: mapBlock; MapBlock { answer: answerView; block: card.parent } }
+            Component { id: productShelf; ProductShelf { answer: answerView; block: card.parent } }
+            Component { id: generatedImage; GeneratedImage { answer: answerView; block: card.parent } }
+            Component { id: quizBlock; QuizBlock { answer: answerView; block: card.parent } }
+            Component { id: choiceBlock; ChoiceBlock { answer: answerView; block: card.parent } }
+            Component { id: fileCard; FileCard { answer: answerView; block: card.parent } }
+            Component { id: videoCard; VideoCard { answer: answerView; block: card.parent } }
+            Component { id: chartBlock; ChartBlock { answer: answerView; block: card.parent } }
+            Component { id: matchCard; MatchCard { answer: answerView; block: card.parent } }
+            Component { id: graphBlock; GraphBlock { answer: answerView; block: card.parent } }
             // A file Google's making (or the island fetching, for its
             // preview): a pill where its card will be.
             GeneratingPill {
@@ -2670,8 +2674,8 @@ Item {
           // (A picture pasted: taken alongside; the text paste goes on as
           // ever.)
           Keys.onPressed: function(event) {
-            if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_V && !replyPaste.running && answer.google)
-              replyPaste.running = true
+            if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_V && answer.google)
+              replyPaste.paste()
             event.accepted = false
           }
           // Enter sends; Shift+Enter, a new line.
@@ -2829,7 +2833,6 @@ Item {
 
   // Over a selection, once the drag settles: Copy it, or Search it anew.
   Rectangle {
-    id: selectionPill
     readonly property bool shown: answer.selection.trim() !== "" && !selectDrag.active && !selectionSettled.running
     readonly property point at: answer.selectionTip
     z: 20

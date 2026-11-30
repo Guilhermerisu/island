@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Effects
 import Quickshell.Widgets
 import "../../../components"
+import "languages.js" as Languages
 
 // A code block, as on Google's page: a card in the island's grey with the
 // language and a copy button on top, then the code in the colours Google
@@ -14,8 +15,6 @@ Item {
   required property var answer
   required property var block
   id: codeBlock
-  visible: block.kind === "code"
-  width: parent.width
   readonly property bool folded: !!block.modelData.folded
   property bool open: false
   // Folded code opens and closes as the sources do (see SourcesFooter):
@@ -25,7 +24,7 @@ Item {
   property real reveal: open ? openHeight : 0
   Behavior on reveal { NumberAnimation { duration: answer.host.theme.scaled(380); easing.type: Easing.InOutCubic } }
   clip: folded && reveal < openHeight
-  height: visible ? (folded ? foldButton.height + reveal : codeCard.height) : 0
+  height: folded ? foldButton.height + reveal : codeCard.height
   PillButton {
     id: foldButton
     visible: codeBlock.folded
@@ -57,7 +56,7 @@ Item {
         Text {
           anchors.left: parent.left
           anchors.verticalCenter: parent.verticalCenter
-          text: answer.languageName(block.modelData.lang)
+          text: Languages.name(block.modelData.lang)
           color: answer.host.theme.text
           font.family: answer.host.theme.textFontFamily
           font.pixelSize: answer.host.theme.size.callout

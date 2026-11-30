@@ -11,14 +11,14 @@ ClippingRectangle {
   required property var answer
   required property var block
   readonly property bool lit: madeHover.hovered || madeMouse.containsMouse
-  visible: block.kind === "generated" && !!block.modelData.src
+  readonly property bool shown: !!block.modelData.src
   // Any shape: at most the column's width and maxHeight tall, by its own
   // proportions (a landscape one takes the width, a portrait one keeps to
   // the height, on the left as on Google's page).
   readonly property real maxHeight: 480
   readonly property real aspect: (block.modelData.width || 16) / (block.modelData.height || 9)
-  width: visible ? Math.round(Math.min(parent.width, maxHeight * aspect)) : 0
-  height: visible ? Math.round(width / aspect) : 0
+  width: shown ? Math.round(Math.min(block.width, maxHeight * aspect)) : 0
+  height: shown ? Math.round(width / aspect) : 0
   radius: 14
   color: answer.host.theme.fill("subtle")
   Picture {
@@ -46,12 +46,12 @@ ClippingRectangle {
     spacing: 6
     CopyImageButton {
       answer: made.answer
-      file: made.visible && made.block.modelData.src !== "pending" ? made.block.modelData.src : ""
+      file: made.shown && made.block.modelData.src !== "pending" ? made.block.modelData.src : ""
       onPicture: true
     }
     DownloadButton {
       answer: made.answer
-      file: made.visible && made.block.modelData.src !== "pending" ? made.block.modelData.src : ""
+      file: made.shown && made.block.modelData.src !== "pending" ? made.block.modelData.src : ""
       onPicture: true
     }
   }
