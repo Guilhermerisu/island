@@ -376,6 +376,9 @@ Item {
     } else {
       previewedFile = null
       expandedImage = ""
+      // (Its menus shut with it, never seen closing as it opens again.)
+      accountButton.shut()
+      conversationMenu.shut()
       // Closed (Esc, a click outside, another view) while it's still coming:
       // it goes to the background (see AskAddon), to wait there till it's
       // opened; closed once it's in, it goes.

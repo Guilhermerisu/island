@@ -48,6 +48,14 @@ Item {
     interval: morph.theme.morphLag
     onTriggered: if (morph.shown) heightSpring.target = menu.height; else widthSpring.target = morph.width
   }
+  // Closed at once, no motion (its view gone: nothing to see it close,
+  // and it mustn't be seen closing as the view comes back).
+  function snapShut() {
+    lag.stop()
+    widthSpring.velocity = heightSpring.velocity = 0
+    widthSpring.target = widthSpring.value = morph.width
+    heightSpring.target = heightSpring.value = 0
+  }
   onShownChanged: {
     if (shown) widthSpring.target = menu.width
     else heightSpring.target = 0

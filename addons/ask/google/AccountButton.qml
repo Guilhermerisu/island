@@ -16,6 +16,8 @@ Item {
   property bool menuOpen: false
   // The menu's shape, for telling a click on it from one elsewhere.
   readonly property Item menuArea: menuReveal.area
+  // Closed at once (see MorphMenu's snapShut).
+  function shut() { menuOpen = false; menuReveal.snapShut() }
   // How far the menu reaches below the button, for the answer to grow to
   // (see AnswerView's implicitHeight).
   readonly property real menuReach: menuReveal.reach
