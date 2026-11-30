@@ -653,8 +653,19 @@
     const rangeButton = root.querySelector('button[key="DEFAULT"]');
     const rangeLine = [...root.querySelectorAll("div, span")].find(e => e.childElementCount === 0 && !e.closest("button, svg")
       && /\S\s[-–]\s\S/.test(e.textContent) && e.textContent.trim().length < 60 && /\d/.test(e.textContent));
-    const legend = [...root.querySelectorAll("button[data-index]")].filter(b => b.querySelector("svg rect"))
-      .map(b => ({ label: b.innerText.trim(), color: getComputedStyle(b.querySelector("rect")).fill }));
+    // (Each with its marker's shape, as drawn: a square, a square turned
+    // on its corner, a round one.)
+    const shapeOf = mark => {
+      if (!mark) return "square";
+      if (mark.tagName.toLowerCase() === "circle") return "circle";
+      const turned = el => { const m = getComputedStyle(el).transform.match(/matrix\(([^,]+),\s*([^,]+)/); return m && Math.abs(parseFloat(m[2])) > 0.1 };
+      const ctm = mark.getCTM && mark.getCTM();
+      if ((ctm && Math.abs(ctm.b) > 0.1) || turned(mark) || turned(mark.ownerSVGElement || mark)) return "diamond";
+      const w = parseFloat(mark.getAttribute("width")) || 0, rx = parseFloat(mark.getAttribute("rx")) || 0;
+      return w && rx >= w / 2 ? "circle" : "square";
+    };
+    const legend = [...root.querySelectorAll("button[data-index]")].filter(b => b.querySelector("svg rect, svg circle"))
+      .map(b => { const mark = b.querySelector("svg rect, svg circle"); return { label: b.innerText.trim(), color: getComputedStyle(mark).fill, shape: shapeOf(mark) } });
     const table = [...root.querySelectorAll("table")].find(t => t.querySelector("caption"));
     const rows = table ? [...table.querySelectorAll("tbody tr")].map(r => [...r.querySelectorAll("td")].map(c => c.innerText.trim())) : [];
     const side = input => {
