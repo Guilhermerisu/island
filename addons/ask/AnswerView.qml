@@ -446,7 +446,7 @@ Item {
     if (!t || t.length !== 1 || t.charCodeAt(0) < 32 || t.charCodeAt(0) === 127) return
     event.accepted = true
     replyField.forceActiveFocus()
-    replyField.insert(replyField.cursorPosition, t)
+    if (!replyBar.held) replyField.insert(replyField.cursorPosition, t)
   }
 
   // The answer's quiz, if it has one (see QuizBlock).
@@ -2566,6 +2566,8 @@ Item {
         OverlayScrollbar { flickable: fieldView; parent: fieldView; theme: answer.host.theme; restThickness: 3; engagedThickness: 5; restAlpha: 0.22 }
         TextEdit {
           id: replyField
+          // (Held (Google's check, a sign-in): nothing typed till it's done.)
+          readOnly: replyBar.held
           // (Past a line, clear of the scrollbar's lane on the right.)
           width: fieldView.width - (replyBar.tall ? 14 : 0)
           wrapMode: TextEdit.Wrap
