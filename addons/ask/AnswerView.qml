@@ -1959,7 +1959,7 @@ Item {
             // one line of text, rich (bold, italics) when it has any.
             Item {
               id: textHolder
-              visible: !/^(table|image|code|products|places|map|generated|making|quiz|choices|file|video|chart|asked|photos|links|sources|notice)$/.test(block.kind)
+              visible: !/^(table|image|code|products|places|map|generated|making|quiz|choices|file|video|chart|match|asked|photos|links|sources|notice)$/.test(block.kind)
               width: parent.width
               height: visible ? blockText.implicitHeight : 0
               // A quote's bar.
@@ -2211,6 +2211,7 @@ Item {
             FileCard { answer: answerView; block: parent; width: parent.width }
             VideoCard { answer: answerView; block: parent; width: parent.width }
             ChartBlock { answer: answerView; block: parent; width: parent.width }
+            MatchCard { answer: answerView; block: parent; width: parent.width }
             // A file Google's making (or the island fetching, for its
             // preview): a pill where its card will be.
             GeneratingPill {

@@ -688,6 +688,51 @@
              text: [heading ? heading.innerText.trim() : "", ...lead].filter(Boolean).join(" ") };
   };
 
+  // A match (a sports result or fixture), as Google's card: two teams, each
+  // a crest (its alt, the team's name) by the name written out, a score
+  // each (or a time to come), the lines between them (where it's at, when,
+  // the league), and the goals under each team. Found from two such crests
+  // up, its box taking in what's its own (never the answer's words).
+  const crests = [...answerRoot.querySelectorAll("img[alt]")].filter(i => {
+    const alt = i.getAttribute("alt").trim();
+    if (!alt || i.closest("a[aria-label], button, [data-ignore-copy]")) return false;
+    for (let p = i.parentElement, k = 0; p && k < 3; p = p.parentElement, k++)
+      if ([...p.querySelectorAll("div, span")].some(d => d.childElementCount === 0 && d.textContent.trim() === alt)) return true;
+    return false;
+  });
+  const matchRoots = new Map();
+  for (let i = 0; i + 1 < crests.length; i++) {
+    let root = lca(crests[i], crests[i + 1]);
+    if (!root || root === answerRoot || root.querySelector("li, p, strong") || root.querySelectorAll("img[alt]").length > 4) continue;
+    const leaves = r => [...r.querySelectorAll("div, span")].filter(d => d.childElementCount === 0 && d.textContent.trim() && d.checkVisibility());
+    if (!leaves(root).some(d => /^\d{1,3}$/.test(d.textContent.trim()) || /\d{1,2}:\d{2}/.test(d.textContent))) continue;
+    while (root.parentElement && root.parentElement !== answerRoot) {
+      const up = root.parentElement;
+      if (up.querySelector("li, p, strong, [role=heading]") || up.innerText.length - root.innerText.length > 160) break;
+      root = up;
+    }
+    const teams = [crests[i], crests[i + 1]].map(t => ({ name: t.getAttribute("alt").trim(), crest: img(t) }));
+    const names = teams.map(t => t.name);
+    const all = leaves(root);
+    const scores = all.filter(d => /^\d{1,3}$/.test(d.textContent.trim()));
+    const goals = all.filter(d => /\d+'/.test(d.textContent));
+    // (Each goal on its team's side: by where it sits, left or right of
+    // the card's middle; a team that didn't score has none.)
+    const mid = root.getBoundingClientRect().left + root.getBoundingClientRect().width / 2;
+    const side = g => g.getBoundingClientRect().left + g.getBoundingClientRect().width / 2 < mid ? 0 : 1;
+    // (Laid out as it shows only: else by their columns, in turn.)
+    const cols = [...new Set(goals.map(g => g.parentElement))];
+    const sided = goals.length > 0 && new Set(goals.map(side)).size > 1 || (cols.length < 2 && goals.length > 0 && root.getBoundingClientRect().width > 0);
+    matchRoots.set(root, { kind: "match", teams, scores: scores.map(d => d.textContent.trim()).slice(0, 2),
+      // (A team's record, "(16-4)": under its name, by its side.)
+      records: [0, 1].map(k => (all.filter(d => /^\(\d+(-\d+)+\)$/.test(d.textContent.trim()))[k] || { textContent: "" }).textContent.trim()),
+      lines: all.filter(d => !names.includes(d.textContent.trim()) && !scores.includes(d) && !goals.includes(d)
+        && !/^\(\d+(-\d+)+\)$/.test(d.textContent.trim())).map(d => d.textContent.trim()),
+      goals: sided ? [0, 1].map(k => goals.filter(g => side(g) === k).map(g => g.textContent.trim()))
+        : cols.map(c => goals.filter(g => g.parentElement === c).map(g => g.textContent.trim())),
+      text: names.join(" × ") });
+    i++;
+  }
   const pushQuiz = root => { const quiz = readQuiz(root); if (quiz.loading || quiz.questions.length) push(quiz) };
   // Before a quiz is there at all, Google marks the box it's making it in
   // busy (its "Loading quiz…" line in it, no words of the answer): a quiz
@@ -709,6 +754,7 @@
     if (quizRoots.has(n)) { pushQuiz(n); return }
     if (choiceRoots.has(n)) { const choices = readChoices(n); if (choices.questions.length) push(choices); return }
     if (chartRoots.has(n)) { push(readChart(n)); return }
+    if (matchRoots.has(n)) { push(matchRoots.get(n)); return }
     // The page's own status lines (loading, progress, live notes): not the
     // answer ("Loading quiz…" can show a moment before or after its box is
     // marked busy).

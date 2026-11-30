@@ -134,7 +134,7 @@ def site_domain(source):
     return ""
 
 
-PICTURE_KEYS = ("src", "img", "icon", "original")
+PICTURE_KEYS = ("src", "img", "icon", "original", "crest")
 
 # Waits for the carousel's photos: every tile set out holding one, or none
 # new for ~1s once some are in; ~4s at most (see await_photos).
@@ -256,6 +256,8 @@ def save_answer(result, folder):
             wanted.append((block.get("src"), PICTURE_MAX))
         elif block.get("kind") == "video":
             wanted.append((block.get("img"), PICTURE_MAX))
+        elif block.get("kind") == "match":
+            wanted += [(team.get("crest"), ICON_MAX) for team in block.get("teams") or []]
         elif block.get("kind") == "generated":
             wanted += [(block.get("src"), MADE_MAX), (block.get("original"), MADE_MAX)]
         for item in block.get("items", []) if block.get("kind") in ("places", "products") else []:
@@ -308,6 +310,9 @@ def save_answer(result, folder):
                 item.pop("pid", None)
         elif kind == "video":
             block["img"] = picture(block.get("img"))
+        elif kind == "match":
+            for team in block.get("teams") or []:
+                team["crest"] = picture(team.get("crest"), ICON_MAX)
         for cite in block.get("cites") or []:
             cite["icon"] = picture(cite.get("icon"), ICON_MAX)
         blocks.append(block)

@@ -11,6 +11,9 @@ Item {
   required property var answer
   // The picture's file, "pending" (still to come), or "" (none).
   property string file: ""
+  // Its own placeholder while it comes (off: its user draws one of its
+  // own shape, as the match card's crests).
+  property bool placeholder: true
   property int fillMode: Image.PreserveAspectCrop
   property int horizontalAlignment: Image.AlignHCenter
   property alias sourceSize: image.sourceSize
@@ -24,7 +27,7 @@ Item {
   Rectangle {
     id: placeholder
     anchors.fill: parent
-    visible: picture.file !== "" && image.opacity < 1
+    visible: picture.placeholder && picture.file !== "" && image.opacity < 1
     color: picture.theme.fill("raised")
     SequentialAnimation on opacity {
       running: placeholder.visible && picture.answer.active
