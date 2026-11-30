@@ -37,7 +37,7 @@ Column {
       id: tableRow
       required property var modelData
       required property int index
-      readonly property bool head: block.modelData.header && index === 0
+      readonly property bool head: !!block.modelData.header && index === 0
       width: table.width
       Row {
         width: parent.width
