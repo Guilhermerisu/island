@@ -50,7 +50,9 @@ ColumnLayout {
           required property int index
           readonly property bool on: page.addons.isEnabled(modelData.id)
           readonly property var options: modelData.options || []
-          readonly property var shortcuts: page.view.keybinds ? page.view.keybinds.addonEntries(modelData.id) : []
+          readonly property var shortcuts: !page.view.keybinds ? []
+            : modelData.shortcutsWith && page.addons.option(modelData.id, "with") !== modelData.shortcutsWith ? []
+            : page.view.keybinds.addonEntries(modelData.id)
           // Only an enabled addon has its options and shortcuts to open.
           readonly property bool hasOptions: on && (options.length > 0 || shortcuts.length > 0)
           readonly property bool open: hasOptions && page.expanded === modelData.id

@@ -17,7 +17,8 @@ Item {
   // | "button", default, choices, placeholder, icon (a text field's leading
   // glyph) }). A button's label and press are the addon's own (its
   // buttonLabel(key) and buttonPressed(key)).
-  // `describedWith` ({ key, text }) shows that option in the description
+  // `shortcutsWith` (a "with" choice): its shortcuts shown in Settings only
+  // with that one picked. `describedWith` ({ key, text }) shows that option in the description
   // once it's set, `text`'s %1 standing for its value. Its views' keybindings are tagged with its id in
   // companion/bindings.sh. `zone` offers the addon as a zone of the control
   // center (what it shows is the addon's own first view or Settings page, or
@@ -161,6 +162,8 @@ Item {
       ] },
     { id: "ask", name: "Ask AI", icon: "󰚩", color: "#000000", default: true, source: "ask/AskAddon.qml",
       searchAliases: ["ask ai"],
+      // Its keybinding opens Google's hub: shown with Google only.
+      shortcutsWith: "google",
       // Siri's: a glass sphere on black, with a ribbon of light across it,
       // white in the middle and tinted orange and blue at its edges.
       iconLayers: [
@@ -178,7 +181,7 @@ Item {
       options: [
         { key: "with", label: "Ask with", detail: "Google needs nothing; the AIs use the tool you're signed in to", type: "popup", default: "google",
           choices: [{ label: "Google (AI Overview)", value: "google" }, { label: "Claude", value: "claude" }, { label: "Codex", value: "codex" }, { label: "Gemini", value: "gemini" }] },
-        { key: "webkit", label: "WebKit", detail: "Google's answers are read in WebKitGTK, which isn't installed", type: "button" },
+        { key: "webkit", label: "WebKit", detail: "Google's answers are read in WebKitGTK, which isn't installed", type: "button", visibleWith: "google" },
         { key: "geminiModel", label: "Gemini model", detail: "Faster answers, or more reasoning", type: "popup", default: "gemini-3.8-flash-low", visibleWith: "gemini",
           choices: [
             { label: "Gemini 3.8 Flash Low (Fastest)", value: "gemini-3.8-flash-low" },
