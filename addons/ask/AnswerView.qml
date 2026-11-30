@@ -257,8 +257,10 @@ Item {
     },
     Translate { y: answer.menuMoving ? 6 * (1 - answer.grownNow) : 0 }
   ]
-  // While the account menu is open, a click anywhere else on the answer
-  // closes it (and does nothing else); the header, above, works as ever.
+  // While a menu (the account's, the conversations') is open, a click
+  // anywhere off it closes it: on the answer, doing nothing else; on the
+  // header (its title too), the header working as ever, a menu's own button
+  // toggling its menu.
   MouseArea {
     anchors.fill: parent
     z: 5
@@ -268,14 +270,14 @@ Item {
       return p.x >= 0 && p.y >= 0 && p.x < item.width && p.y < item.height
     }
     onPressed: function(mouse) {
-      // On the menu or the header: theirs (passed on to them).
-      if (inside(accountButton.menuArea, mouse.x, mouse.y) || inside(conversationMenu.menuArea, mouse.x, mouse.y)
-          || inside(answerHeader, mouse.x, mouse.y)) {
+      // On a menu: its own.
+      if (inside(accountButton.menuArea, mouse.x, mouse.y) || inside(conversationMenu.menuArea, mouse.x, mouse.y)) {
         mouse.accepted = false
         return
       }
-      accountButton.menuOpen = false
-      conversationMenu.menuOpen = false
+      if (!inside(accountButton, mouse.x, mouse.y)) accountButton.menuOpen = false
+      if (!inside(conversationMenu, mouse.x, mouse.y)) conversationMenu.menuOpen = false
+      if (inside(answerHeader, mouse.x, mouse.y)) mouse.accepted = false
     }
   }
   // Tall enough for the account menu too, while it's open (it hangs below the
