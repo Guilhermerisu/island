@@ -981,6 +981,41 @@ def offscreen_page(url, script, wait=8, arguments=None):
     return out["value"]
 
 
+def forget_threads(home, first):
+    """Conversations deleted on Google (see FORGET_THREAD), one after
+    another on one offscreen page: `first`, then each id read from stdin
+    till "done" (or its end); {"state": "forgot", "id", "ok"} for each."""
+    os.environ.setdefault("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
+    os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("WebKit2", "4.1")
+    from gi.repository import GLib, Gtk, WebKit2
+    view = WebKit2.WebView.new_with_context(webkit_context(WebKit2))
+    window = Gtk.OffscreenWindow()
+    window.set_default_size(1200, 900)
+    window.add(view)
+    window.show_all()
+    loaded = {"done": False}
+
+    def on_load(view_, event):
+        if event == WebKit2.LoadEvent.FINISHED and not loaded["done"]:
+            loaded["done"] = True
+            Gtk.main_quit()
+    view.connect("load-changed", on_load)
+    view.load_uri(home)
+    GLib.timeout_add_seconds(30, lambda: loaded["done"] or Gtk.main_quit() or False)
+    Gtk.main()
+    loaded["done"] = True
+    thread = first
+    while thread:
+        gone = run_js_async(view, FORGET_THREAD, {"id": thread}, GLib, Gtk)
+        emit({"state": "forgot", "id": thread, "ok": gone == "deleted"})
+        thread = sys.stdin.readline().strip()
+        if thread == "done":
+            break
+
+
 def profile_cookies(host):
     """The island profile's cookies for `host`, as a Cookie header (WebKit
     keeps them in a SQLite file, Firefox's layout)."""
@@ -2082,13 +2117,12 @@ def main(argv):
         return 0
     # The account's conversations (for the island's menu, with no page of
     # its own open), off AI Mode's page.
-    # One of them deleted on Google (its id), with no conversation's page
-    # open to do it on.
+    # Deleted on Google, with no conversation's page open to do it on: its
+    # id, then any more on stdin (one a line, till "done"), on one page.
     if args[:1] == ["--forget"] and len(args) > 2:
         account = args[1] if args[1].isdigit() else None
         home = "https://www.google.com/search?" + urllib.parse.urlencode(dict({"udm": "50"}, **({"authuser": account} if account is not None else {})))
-        gone = offscreen_page(home, FORGET_THREAD, wait=40, arguments={"id": args[2]})
-        emit({"state": "forgot", "id": args[2], "ok": gone == "deleted"})
+        forget_threads(home, args[2])
         return 0
     # A file of the user's (one attached to a question), previewed as one
     # Google made is (see file_preview), into a folder of its own with the

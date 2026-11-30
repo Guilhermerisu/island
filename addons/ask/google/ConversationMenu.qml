@@ -316,8 +316,21 @@ Item {
               color: conversations.theme.text
             }
             HoverHandler { id: rowHover }
+            // Being deleted (see AnswerView's forgetThread): pulsing, faint,
+            // till Google's done it, and so on its way out (its id kept: the
+            // model's roles gone by then).
+            property string keptId: ""
+            Component.onCompleted: keptId = row.model.id
+            readonly property bool going: conversations.answer.forgetQueue.indexOf(row.keptId) >= 0 || !!conversations.answer.forgotten[row.keptId]
             Text {
               x: 48
+              opacity: row.going ? 0.45 : 1
+              SequentialAnimation on opacity {
+                running: row.going && conversations.answer.active
+                loops: Animation.Infinite
+                NumberAnimation { from: 0.45; to: 0.2; duration: 700; easing.type: Easing.InOutSine }
+                NumberAnimation { from: 0.2; to: 0.45; duration: 700; easing.type: Easing.InOutSine }
+              }
               anchors.verticalCenter: parent.verticalCenter
               width: parent.width - 48 - 40
               text: row.model.title
@@ -331,6 +344,7 @@ Item {
               id: rowMouse
               anchors.fill: parent
               hoverEnabled: true
+              enabled: !row.going
               cursorShape: Qt.PointingHandCursor
               onClicked: {
                 conversations.menuOpen = false
@@ -338,7 +352,7 @@ Item {
               }
             }
             // Deleted, on Google (the menu stays open): shown on the row's
-            // hover, as the account menu's remove.
+            // hover, as the account menu's remove; none on one going.
             IconButton {
               answer: conversations.answer
               anchors.right: parent.right
@@ -350,7 +364,7 @@ Item {
               glyph: "󰆴"
               label: "Delete from Google"
               danger: true
-              opacity: rowHover.hovered ? 1 : 0
+              opacity: rowHover.hovered && !row.going ? 1 : 0
               visible: opacity > 0
               Behavior on opacity { MotionAnimation { theme: conversations.theme; pace: "quick"; curve: "fade" } }
               onClicked: conversations.answer.forgetThread(row.model.id)

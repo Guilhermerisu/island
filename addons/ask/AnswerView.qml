@@ -355,13 +355,10 @@ Item {
   }
   function enterHub() {
     pickGreeting()
-    var sending = forgetQueue.length && runner.running && pageOpen
     dismiss()
     clear()
     pageOpen = false
     hub = true
-    // A deletion the page was doing, gone with it: done anew on its own.
-    if (sending && !forgetJob.running) tellForget(forgetQueue[0])
     if (active) Qt.callLater(function() { replyField.forceActiveFocus() })
   }
   onActiveChanged: {
@@ -424,6 +421,7 @@ Item {
     session = false
     busy = false
     ask.answerState = ""
+    pageGone()
   }
   Keys.onEscapePressed: pressEscape()
   // Typing (the reply box having lost the keyboard to a click) goes on in
@@ -749,6 +747,7 @@ Item {
     if (runner.running) {
       queued = command
       runner.running = false
+      pageGone()
       return
     }
     runner.command = command
@@ -896,8 +895,8 @@ Item {
   function handleOverview(result) {
     // The account's conversations (the menu's, and the title): the page's
     // first ones merged into those loaded further down (see moreThreads).
-    if (result.state === "forgot") { forgot(result.id, result.ok); return }
     if (result.state === "chart") { chartRedrawn(result); return }
+    if (result.state === "forgot") { forgot(result.id, result.ok); return }
     if (result.state === "meta") {
       pageOpen = true
       takeThreads(result.threads || [], !!result.more)
@@ -1207,55 +1206,79 @@ Item {
     }
     compose()
   }
-  // One of them deleted, on Google (the menu's trash): gone from the list
-  // at once, Google told behind it, one after another (so several can go in
-  // a row; see overview.py's FORGET_THREAD). Not done there: back in the
-  // list where it was.
-  property var forgetting: ({})
+  // Deleted, on Google (the menu's trash): each clicked waits in turn, its
+  // row staying, marked, till Google's done it, then going (the open one:
+  // off to the hub then); not done, it's as it was. Done on the open
+  // conversation's page when there is one (quick; see overview.py's
+  // FORGET_THREAD), else on a page of its own (--forget), kept open for
+  // the ones after it.
   property var forgetQueue: []
+  // (On the page: its end, the page closing, starts it anew on its own.)
+  property bool forgetOnPage: false
   // Deleted, for good: kept out of any list Google sends a moment late.
   property var forgotten: ({})
   function forgetThread(id) {
-    if (forgetting[id]) return
-    var at = -1
-    for (var i = 0; i < threads.length; i++) if (threads[i].id === id) { at = i; break }
-    if (at < 0) return
-    var wasOpen = !!threads[at].current
-    var marks = Object.assign({}, forgetting)
-    marks[id] = { thread: threads[at], at: at }
-    forgetting = marks
-    threads = threads.filter(function(t) { return t.id !== id })
+    if (forgetQueue.indexOf(id) >= 0 || !threads.some(function(t) { return t.id === id })) return
     forgetQueue = forgetQueue.concat([id])
-    // The open one: off to the hub (its page closed), the deletion done on
-    // its own.
-    if (wasOpen) enterHub()
-    if (forgetQueue.length === 1 && !forgetJob.running) tellForget(id)
+    if (forgetQueue.length === 1) tellForget(id)
+  }
+  // The page closed (the answer gone, another search): a deletion it was
+  // doing, done anew on a page of its own.
+  function pageGone() {
+    if (!forgetOnPage || !forgetQueue.length) return
+    forgetOnPage = false
+    tellForget(forgetQueue[0])
   }
   function tellForget(id) {
-    if (pageOpen && runner.running) runner.write("forget " + id + "\n")
-    else {
+    forgetOnPage = pageOpen && runner.running
+    if (forgetOnPage) runner.write("forget " + id + "\n")
+    else if (forgetJob.running && forgetJobOpen) {
+      forgetJobFor = id
+      forgetJob.write(id + "\n")
+    } else if (!forgetJob.running) {
+      forgetJobFor = id
+      forgetJobOpen = true
       forgetJob.command = ["python3", ask.overviewScript, "--forget", ask.account ? String(ask.account.index) : "0", id]
       forgetJob.running = true
     }
   }
   function forgot(id, ok) {
-    var was = forgetting[id]
-    if (ok) { var gone = Object.assign({}, forgotten); gone[id] = true; forgotten = gone }
-    var marks = Object.assign({}, forgetting)
-    delete marks[id]
-    forgetting = marks
-    if (!ok && was && !threads.some(function(t) { return t.id === id })) {
-      var back = threads.slice()
-      back.splice(Math.min(was.at, back.length), 0, was.thread)
-      threads = back
+    if (forgetQueue[0] !== id) return
+    forgetOnPage = false
+    // (Gone from the list before off the queue: its row never shown
+    // undimmed again on its way out.)
+    var wasOpen = false
+    if (ok) {
+      var gone = Object.assign({}, forgotten)
+      gone[id] = true
+      forgotten = gone
+      wasOpen = threads.some(function(t) { return t.id === id && t.current })
+      threads = threads.filter(function(t) { return t.id !== id })
     }
-    forgetQueue = forgetQueue.filter(function(q) { return q !== id })
-    if (forgetQueue.length) Qt.callLater(tellForget, forgetQueue[0])
+    forgetQueue = forgetQueue.slice(1)
+    if (wasOpen) enterHub()
+    // None left: the page of its own let go.
+    if (!forgetQueue.length && forgetJob.running && forgetJobOpen) {
+      forgetJobOpen = false
+      forgetJob.write("done\n")
+    }
+    if (forgetQueue.length) Qt.callLater(function() { if (answer.forgetQueue.length) answer.tellForget(answer.forgetQueue[0]) })
   }
+  // The one a page of its own is deleting; open: it takes more.
+  property string forgetJobFor: ""
+  property bool forgetJobOpen: false
   Process {
     id: forgetJob
-    onExited: if (answer.forgetQueue.length && !running) Qt.callLater(function() {
-      if (answer.forgetQueue.length && !forgetJob.running && answer.forgetting[answer.forgetQueue[0]]) answer.forgot(answer.forgetQueue[0], false)
+    stdinEnabled: true
+    // Ended: its one, if it didn't say, not done; the next, if one waits
+    // for this page to be free, started.
+    onExited: Qt.callLater(function() {
+      var was = answer.forgetJobFor
+      answer.forgetJobFor = ""
+      answer.forgetJobOpen = false
+      if (forgetJob.running || answer.forgetOnPage || !answer.forgetQueue.length) return
+      if (answer.forgetQueue[0] === was) answer.forgot(was, false)
+      else answer.tellForget(answer.forgetQueue[0])
     })
     stdout: SplitParser {
       onRead: function(line) {
@@ -1274,7 +1297,7 @@ Item {
     if (!list.length) { if (fetching) threadsEnded = true; return }
     var ids = {}
     list.forEach(function(t) { ids[t.id] = true })
-    list = list.filter(function(t) { return !answer.forgetting[t.id] && !answer.forgotten[t.id] })
+    list = list.filter(function(t) { return !answer.forgotten[t.id] })
     // (A shorter list, the page's first ten: the rest kept after it.)
     threads = list.concat(threads.filter(function(t) { return !ids[t.id] }).map(function(t) {
       return { id: t.id, title: t.title, current: false, of: t.of }
