@@ -4,8 +4,10 @@ import "../../../components"
 // A function's graph in the answer: Google draws it in a sandboxed frame
 // the island can't read, so the island draws it itself from the formula
 // the answer states (see overview.js's graph blocks: "x² − 3x"): a grid,
-// the axes with their numbers, the curve. Dragged, it moves; Ctrl and the
-// wheel (or − and +) zoom about the pointer (the middle); ⟲ puts it back.
+// the axes with their numbers, the curve. Under the pointer, a dashed line
+// down to the curve, a dot on it, and x and y there (a wave's x in π, as
+// Google's). Dragged, it moves; Ctrl and the wheel (or − and +) zoom about
+// the pointer (the middle); ⟲ puts it back.
 Rectangle {
   id: graph
   required property var answer
@@ -251,6 +253,77 @@ Rectangle {
       onWheel: function(e) {
         if (!(e.modifiers & Qt.ControlModifier)) { e.accepted = false; return }
         graph.zoomAt(e.angleDelta.y > 0 ? 1 / 1.2 : 1.2, e.x, e.y)
+      }
+    }
+    // Under the pointer (not while it's dragged): x there, and the curve's
+    // y.
+    HoverHandler { id: pointer }
+    readonly property real hx: pointer.point.position.x
+    readonly property real hxValue: graph.x0 + (graph.x1 - graph.x0) * hx / width
+    readonly property real hyValue: graph.fn && pointer.hovered ? graph.fn(hxValue) : NaN
+    readonly property real hy: (graph.y1 - hyValue) / (graph.y1 - graph.y0) * height
+    readonly property bool reading: pointer.hovered && !pan.active && isFinite(hyValue)
+    // A wave's (sines, cosines, tangents) x in π.
+    readonly property bool waves: /\b(sin|sen|cos|tan|tg)\b/i.test(graph.formula)
+    function figure(v) {
+      if (!isFinite(v)) return ""
+      var a = Math.abs(v)
+      var t = a !== 0 && (a < 1e-4 || a >= 1e6) ? v.toExponential(3) : String(Number(v.toPrecision(6)))
+      return t.replace("-", "−")
+    }
+    Item {
+      anchors.fill: parent
+      visible: plot.reading
+      Repeater {
+        model: Math.ceil(plot.height / 8)
+        delegate: Rectangle { required property int index; x: plot.hx - 0.5; y: index * 8; width: 1; height: 4; color: graph.theme.secondary }
+      }
+      Rectangle {
+        visible: plot.hy >= 0 && plot.hy <= plot.height
+        x: plot.hx - width / 2
+        y: plot.hy - height / 2
+        width: 12
+        height: 12
+        radius: 6
+        color: "#1a73e8"
+        border.width: 2
+        border.color: graph.theme.solid("raised")
+      }
+      Rectangle {
+        id: readout
+        // Beside the point, on the side with room.
+        x: plot.hx + 14 + width > plot.width ? plot.hx - 14 - width : plot.hx + 14
+        y: Math.max(0, Math.min(plot.height - height, (plot.hy >= 0 && plot.hy <= plot.height ? plot.hy : plot.height / 2) - height / 2))
+        width: readoutGrid.implicitWidth + 20
+        height: readoutGrid.implicitHeight + 14
+        radius: 6
+        color: graph.theme.solid("raised")
+        border.width: 1
+        border.color: graph.theme.fill("strong")
+        Grid {
+          id: readoutGrid
+          anchors.centerIn: parent
+          columns: 2
+          columnSpacing: 10
+          rowSpacing: 3
+          Repeater {
+            model: [["x", plot.waves ? plot.figure(Number((plot.hxValue / Math.PI).toFixed(2))) + "π" : plot.figure(plot.hxValue)],
+                    ["y", plot.figure(plot.hyValue)]]
+            delegate: Repeater {
+              required property var modelData
+              model: modelData
+              delegate: Text {
+                required property string modelData
+                required property int index
+                text: modelData
+                color: index === 0 ? graph.theme.secondary : graph.theme.text
+                font.family: graph.theme.textFontFamily
+                font.pixelSize: graph.theme.size.callout
+                font.weight: index === 0 ? Font.Normal : Font.Medium
+              }
+            }
+          }
+        }
       }
     }
     Connections {
