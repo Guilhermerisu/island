@@ -733,6 +733,18 @@
       text: names.join(" × ") });
     i++;
   }
+  // A picture of the answer's named so (its alt: "Flamengo", "Flamengo
+  // logo"), for a table's header (see its cells' pictures).
+  const pictureNamed = name => {
+    const want = String(name || "").trim().toLowerCase();
+    if (!want) return "";
+    const pic = [...answerRoot.querySelectorAll("img[alt]")].find(i => {
+      const alt = i.getAttribute("alt").trim().toLowerCase().replace(/\s+(logo|crest|escudo|bras[aã]o)$/, "");
+      return alt === want && !i.closest("a[aria-label], button") && img(i);
+    });
+    return pic ? img(pic) : "";
+  };
+
   const pushQuiz = root => { const quiz = readQuiz(root); if (quiz.loading || quiz.questions.length) push(quiz) };
   // Before a quiz is there at all, Google marks the box it's making it in
   // busy (its "Loading quiz…" line in it, no words of the answer): a quiz
@@ -864,18 +876,44 @@
     }
     // A table: its rows of cells (the header first, when it has one).
     if (n.tagName === "TABLE" || n.getAttribute("role") === "table" || n.getAttribute("role") === "grid") {
-      let rows = [...n.querySelectorAll("tr, [role=row]")]
+      // A cell's own small picture (a forecast's weather, say: its alt is
+      // its words), beside its words; none a citation's.
+      // (Small as it shows: its file can be a larger one.)
+      const cellIcon = c => {
+        const i = [...c.querySelectorAll("img")].find(x => !x.closest("a[aria-label], button") && !(x.getBoundingClientRect().width > 64));
+        return i ? img(i) : "";
+      };
+      // Each row's cells (its words, its picture), the empty rows left out.
+      const cells = [...n.querySelectorAll("tr, [role=row]")]
         .map(r => [...r.querySelectorAll("th, td, [role=cell], [role=columnheader], [role=rowheader], [role=gridcell]")]
-          .filter(c => c.closest("tr, [role=row]") === r).map(cellLines))
-        .filter(r => r.some(c => c.length));
+          .filter(c => c.closest("tr, [role=row]") === r))
+        .filter(r => r.some(c => cellLines(c).length));
+      let rows = cells.map(r => r.map(cellLines));
+      let icons = cells.map(r => r.map(cellIcon));
       // A comparison's cells each topped with their row's name ("Price",
       // then the value): the name, once, as the row's first cell (the
       // header's first left empty).
       const named = r => r.length > 1 && r.every(c => c.length > 1 && c[0] === r[0][0]);
-      if (rows.some(named))
+      if (rows.some(named)) {
+        icons = icons.map(r => ["", ...r]);
         rows = rows.map(r => named(r) ? [[r[0][0]], ...r.map(c => c.slice(1))] : [[], ...r]);
+      }
       rows = rows.map(r => r.map(c => c.join(" · ")));
-      if (rows.length) push({ kind: "table", rows, header: !!n.querySelector("th, [role=columnheader]"),
+      // Its names (the header's, the first column's) with a picture of
+      // their own in the answer (teams, the match card's crests): that
+      // picture, reused (Google gives the table one team's crest, or
+      // none). Some still without one: none for any of them, never one
+      // team with and the other without.
+      if (rows.length) {
+        const head = icons[0].map((src, k) => src || pictureNamed(rows[0][k]));
+        const named = head.slice(1).filter((src, k) => rows[0][k + 1]);
+        icons[0] = named.length && named.every(Boolean) ? head : head.map(() => "");
+        const first = rows.slice(1).map((r, k) => icons[k + 1][0] || pictureNamed(r[0]));
+        const all = first.length && first.every(Boolean);
+        rows.slice(1).forEach((r, k) => { icons[k + 1][0] = all ? first[k] : "" });
+      }
+      const iconed = icons.some(r => r.some(Boolean));
+      if (rows.length) push({ kind: "table", rows, icons: iconed ? icons : [], header: !!n.querySelector("th, [role=columnheader]"),
         text: rows.map(r => r.join(" | ")).join("\n"), cites: [...n.querySelectorAll("a[aria-label]")].filter(isCite).map(cite) });
       else close();
       return;

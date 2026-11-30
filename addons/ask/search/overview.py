@@ -256,6 +256,8 @@ def save_answer(result, folder):
             wanted.append((block.get("src"), PICTURE_MAX))
         elif block.get("kind") == "video":
             wanted.append((block.get("img"), PICTURE_MAX))
+        elif block.get("kind") == "table":
+            wanted += [(src, ICON_MAX) for row in block.get("icons") or [] for src in row]
         elif block.get("kind") == "match":
             wanted += [(team.get("crest"), ICON_MAX) for team in block.get("teams") or []]
         elif block.get("kind") == "generated":
@@ -313,6 +315,8 @@ def save_answer(result, folder):
         elif kind == "match":
             for team in block.get("teams") or []:
                 team["crest"] = picture(team.get("crest"), ICON_MAX)
+        elif kind == "table" and block.get("icons"):
+            block["icons"] = [[picture(src, ICON_MAX) if src else "" for src in row] for row in block["icons"]]
         for cite in block.get("cites") or []:
             cite["icon"] = picture(cite.get("icon"), ICON_MAX)
         blocks.append(block)
