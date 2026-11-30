@@ -15,6 +15,30 @@ ColumnLayout {
 
   property string expanded: ""
   property string requestedAddon: ""
+  // Picks of `confirm` options waiting for Apply ("id/key": value); what
+  // shows meanwhile (the rows of that choice too) is the pick.
+  property var pending: ({})
+  function shownOption(id, key) {
+    var k = id + "/" + key
+    return pending.hasOwnProperty(k) ? pending[k] : addons.option(id, key)
+  }
+  // An addon's picks applied (those it can take now: see optionBlocked).
+  function applyPending(id) {
+    var next = Object.assign({}, pending)
+    for (var k in pending) {
+      var key = k.slice(id.length + 1)
+      if (k.indexOf(id + "/") !== 0 || addons.optionBlocked(id, key, pending[k])) continue
+      addons.setOption(id, key, pending[k])
+      delete next[k]
+    }
+    pending = next
+  }
+  function setPending(id, key, value) {
+    var next = Object.assign({}, pending)
+    if (value === addons.option(id, key)) delete next[id + "/" + key]
+    else next[id + "/" + key] = value
+    pending = next
+  }
   // An addon option's control, whatever kind, so they line up in its card.
   readonly property int optionWidth: 200
   // An addon asked to be shown (host.openSettings("Addons", id)) opens with
@@ -51,8 +75,15 @@ ColumnLayout {
           readonly property bool on: page.addons.isEnabled(modelData.id)
           readonly property var options: modelData.options || []
           readonly property var shortcuts: !page.view.keybinds ? []
-            : modelData.shortcutsWith && page.addons.option(modelData.id, "with") !== modelData.shortcutsWith ? []
+            : modelData.shortcutsWith && page.shownOption(modelData.id, "with") !== modelData.shortcutsWith ? []
             : page.view.keybinds.addonEntries(modelData.id)
+          // Options that wait for Apply (see `confirm`), and those picked,
+          // waiting.
+          readonly property bool confirms: options.some(function(o) { return !!o.confirm })
+          readonly property var waiting: options.filter(function(o) {
+            var k = modelData.id + "/" + o.key
+            return o.confirm && page.pending.hasOwnProperty(k) && page.pending[k] !== page.addons.option(modelData.id, o.key)
+          })
           // Only an enabled addon has its options and shortcuts to open.
           readonly property bool hasOptions: on && (options.length > 0 || shortcuts.length > 0)
           readonly property bool open: hasOptions && page.expanded === modelData.id
@@ -184,7 +215,7 @@ ColumnLayout {
             Layout.fillWidth: true
             Layout.leftMargin: entryText.x
             Layout.rightMargin: 12
-            Layout.bottomMargin: 12
+            Layout.bottomMargin: addon.confirms ? 10 : 12
             Layout.preferredHeight: optionList.implicitHeight
             radius: page.view.host.theme.radii.large
             color: page.view.host.theme.solid("quiet")
@@ -202,7 +233,7 @@ ColumnLayout {
                   readonly property var value: page.addons.option(addon.modelData.id, modelData.key)
                   // An option for one choice of "with" (Ask AI's model for its AI),
                   // or one the addon shows only at times.
-                  visible: (!modelData.visibleWith || page.addons.option(addon.modelData.id, "with") === modelData.visibleWith)
+                  visible: (!modelData.visibleWith || page.shownOption(addon.modelData.id, "with") === modelData.visibleWith)
                     && page.addons.optionShown(addon.modelData.id, modelData.key)
                   function pick(value) { page.addons.setOption(addon.modelData.id, modelData.key, value) }
                   view: page.view
@@ -242,6 +273,7 @@ ColumnLayout {
                         onCommitted: function(v) { optionRow.pick(v) }
                       }
                     }
+                    // (With `confirm`: the pick waits for the card's Apply.)
                     Component {
                       id: popUpOption
                       SettingsPopUp {
@@ -249,8 +281,11 @@ ColumnLayout {
                         minWidth: page.optionWidth
                         options: optionRow.modelData.choices || []
                         multiSelect: optionRow.modelData.multiSelect === true
-                        value: optionRow.value
-                        onPicked: function(v) { optionRow.pick(v) }
+                        value: page.shownOption(addon.modelData.id, optionRow.modelData.key)
+                        onPicked: function(v) {
+                          if (optionRow.modelData.confirm) page.setPending(addon.modelData.id, optionRow.modelData.key, v)
+                          else optionRow.pick(v)
+                        }
                       }
                     }
                     Component {
@@ -282,6 +317,40 @@ ColumnLayout {
                   last: index === addon.shortcuts.length - 1
                 }
               }
+            }
+          }
+          // Apply, under the options on the right, for an addon whose picks
+          // wait for it: dimmed with none waiting, or one it can't take yet,
+          // why beside it ("Install WebKit first": Google without WebKit).
+          Row {
+            visible: addon.open && addon.confirms
+            Layout.alignment: Qt.AlignRight
+            Layout.rightMargin: 12
+            Layout.bottomMargin: 12
+            spacing: 10
+            readonly property string blocked: {
+              for (var i = 0; i < addon.waiting.length; i++) {
+                var why = page.addons.optionBlocked(addon.modelData.id, addon.waiting[i].key, page.pending[addon.modelData.id + "/" + addon.waiting[i].key])
+                if (why) return why
+              }
+              return ""
+            }
+            Text {
+              visible: parent.blocked !== ""
+              anchors.verticalCenter: parent.verticalCenter
+              text: parent.blocked
+              color: page.view.textMuted
+              font.family: page.view.host.theme.textFontFamily
+              font.letterSpacing: page.view.host.theme.tracking(page.view.host.theme.textFontFamily, page.view.detailCaptionFontSize)
+              font.pixelSize: page.view.detailCaptionFontSize
+            }
+            StoreButton {
+              anchors.verticalCenter: parent.verticalCenter
+              view: page.view
+              label: "Apply"
+              glyph: "󰄬"
+              enabled: addon.waiting.length > 0 && parent.blocked === ""
+              onClicked: page.applyPending(addon.modelData.id)
             }
           }
           // The hairline between addons, inset past the icon as the rows'.

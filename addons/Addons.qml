@@ -17,6 +17,9 @@ Item {
   // | "button", default, choices, placeholder, icon (a text field's leading
   // glyph) }). A button's label and press are the addon's own (its
   // buttonLabel(key) and buttonPressed(key)).
+  // A popup option with `confirm`: a pick waits for Apply (see AddonsPage's
+  // pending), which the addon can hold off, saying why (its
+  // optionBlocked(key, value): "" when it can take it).
   // `shortcutsWith` (a "with" choice): its shortcuts shown in Settings only
   // with that one picked. `describedWith` ({ key, text }) shows that option in the description
   // once it's set, `text`'s %1 standing for its value. Its views' keybindings are tagged with its id in
@@ -179,7 +182,7 @@ Item {
       ],
       description: "Answers questions from the app launcher on the island",
       options: [
-        { key: "with", label: "Ask with", detail: "Google needs nothing; the AIs use the tool you're signed in to", type: "popup", default: "google",
+        { key: "with", label: "Ask with", detail: "Google needs nothing; the AIs use the tool you're signed in to", type: "popup", default: "google", confirm: true,
           choices: [{ label: "Google (AI Overview)", value: "google" }, { label: "Claude", value: "claude" }, { label: "Codex", value: "codex" }, { label: "Gemini", value: "gemini" }] },
         { key: "webkit", label: "WebKit", detail: "Google's answers are read in WebKitGTK, which isn't installed", type: "button", visibleWith: "google" },
         { key: "geminiModel", label: "Gemini model", detail: "Faster answers, or more reasoning", type: "popup", default: "gemini-3.8-flash-low", visibleWith: "gemini",
@@ -320,6 +323,11 @@ Item {
   function optionShown(id, key) {
     var own = root(id)
     return own && own.optionShown ? own.optionShown(key) : true
+  }
+  // Why a choice can't be applied yet, or "" (see `confirm`).
+  function optionBlocked(id, key, value) {
+    var own = root(id)
+    return own && own.optionBlocked ? own.optionBlocked(key, value) : ""
   }
   // A "button" option's label, and its press, both the addon's own.
   function buttonLabel(id, key) {

@@ -157,6 +157,8 @@ Addon {
   function optionShown(key) { return key === "webkit" ? !webkitReady : true }
   function buttonLabel(key) { return key === "webkit" ? (installing ? "Installing…" : "Install WebKit") : "" }
   function buttonPressed(key) { if (key === "webkit") installWebkit() }
+  // Google picked in "Ask with": applied only once WebKit's there.
+  function optionBlocked(key, value) { return key === "with" && value === "google" && !webkitReady ? "Install WebKit first" : "" }
 
   property string question: ""
   // The pictures asked about with it (pasted into the search; Google only).
