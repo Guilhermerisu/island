@@ -21,6 +21,9 @@
 //        | video (href, title, img, duration, details: [line])
 //        | places (items: name, rating, reviews, category, info, note, img,
 //                  photos, directions, site, phone, phoneLabel)
+//        | weather (label, place, temp, low (a day's), icon, condition, feels, scene,
+//                   hours: [time, rain, temp, condition, icon],
+//                   days: [day, high, low, condition, icon, on], source)
 //   sources: [{ site, title, snippet, href, link, icon }],
 //   links: [{ title, site, url, snippet, href, icon }]   (quick web results)
 //   images: [src]                                         (the photo carousel)
@@ -812,6 +815,44 @@
       text: names.join(" × ") });
     i++;
   }
+  // Google's weather card (an article of three sections: the conditions
+  // now, the coming hours as a list, and the week's days as buttons, each
+  // labelled "Mon, Cloudy, High 26°, Low 19°"), with its scene's picture
+  // and its source's link. Read by that shape, in any language.
+  const weatherRoots = new Map();
+  for (const card of answerRoot.querySelectorAll("article")) {
+    const sections = [...card.querySelectorAll("section")];
+    const hourList = sections.map(s => s.querySelector("[role=list]")).find(l => l && l.querySelector("[role=listitem] img[alt]"));
+    const dayButtons = [...card.querySelectorAll("button[aria-label]")].filter(b => /°/.test(b.getAttribute("aria-label")) && b.querySelector("img[alt]"));
+    if (sections.length < 2 || !hourList || !dayButtons.length) continue;
+    const shown = e => e.getBoundingClientRect().width > 2;
+    const words = e => [...e.querySelectorAll("*")].filter(d => d.childElementCount === 0 && d.textContent.trim() && shown(d)).map(d => d.textContent.trim());
+    const now = sections.find(s => !s.contains(hourList) && !dayButtons.some(b => s.contains(b))) || sections[0];
+    const heads = [...now.querySelectorAll("[role=heading]")].map(words);
+    // Now: "Now · São Paulo"; "23°"; "Light rain", "Feels like 25°". A day
+    // picked: "Wednesday, December 2 · São Paulo"; "28°", "/20°"; "Cloudy".
+    const title = heads[0] || [];
+    const temps = heads.find(h => h !== title && h.length && /°$/.test(h[0])) || [];
+    const said = heads.find(h => h !== title && h !== temps) || [];
+    const hours = [...hourList.querySelectorAll("[role=listitem]")].map(item => {
+      const w = words(item), pic = item.querySelector("img[alt]");
+      return { time: w[0] || "", rain: w.find(x => /%$/.test(x)) || "", temp: [...w].reverse().find(x => /°$/.test(x)) || "",
+        condition: pic ? pic.getAttribute("alt") : "", icon: img(pic) };
+    }).filter(h => h.time && h.temp);
+    const days = dayButtons.map(b => {
+      const w = words(b), pic = b.querySelector("img[alt]"), range = w.filter(x => /°/.test(x)).map(x => x.replace(/^\//, ""));
+      return { day: w[0] || "", high: range[0] || "", low: range[1] || "", condition: pic ? pic.getAttribute("alt") : "", icon: img(pic),
+        on: ["aria-selected", "aria-pressed", "aria-checked"].some(a => b.getAttribute(a) === "true") };
+    });
+    const scene = [...card.querySelectorAll("img")].find(i => !sections.some(s => s.contains(i)) && i.getBoundingClientRect().width > 200);
+    const link = [...card.querySelectorAll("a[href]")].find(a => a.innerText.trim());
+    weatherRoots.set(card, { kind: "weather", label: title[0] || "", place: title[title.length - 1] || "",
+      temp: temps[0] || "", low: (temps[1] || "").replace(/^\//, ""),
+      icon: img(now.querySelector("img")), condition: said[0] || "", feels: said[1] || "",
+      scene: scene ? img(scene) : "", hours, days,
+      source: link ? { name: link.innerText.trim(), href: link.href } : null,
+      text: [title.join(" "), temps.join(" "), said.join(", ")].filter(Boolean).join(" · ") });
+  }
   // A graph Google draws (a function's): a sandboxed frame the page can't
   // read into. Its place kept, the island draws the function itself, its
   // formula found in the answer's words (see the graph blocks below).
@@ -867,6 +908,7 @@
     if (choiceRoots.has(n)) { const choices = readChoices(n); if (choices.questions.length) push(choices); return }
     if (chartRoots.has(n)) { push(readChart(n)); return }
     if (matchRoots.has(n)) { push(matchRoots.get(n)); return }
+    if (weatherRoots.has(n)) { push(weatherRoots.get(n)); return }
     // A row of pictures in the answer's words (a list's players, say):
     // a carousel of its own, there.
     const row = galleryPictures(n);
@@ -1120,11 +1162,12 @@
   // --- The photo carousel ------------------------------------------------------
   // AI Mode's carousel on top (tiles marked data-im, pictures embedded in the
   // page). Without one, other big pictures in the answer: never a source's,
-  // chip's, product's, place's or the map's, which show on their own.
+  // chip's, product's, place's, the map's or a weather card's, which show on
+  // their own.
   let pictures = [...panel.querySelectorAll("[data-im] img")];
   if (!pictures.length) pictures = [...panel.querySelectorAll("img")]
     .filter(i => !placed.has(i) && !i.closest('[data-src-id], [data-ignore-copy], a[aria-label], a[data-pid], [data-artifact-type="map"], [id^="aim-img-"]')
-      && ![...placeCards.keys()].some(card => card.contains(i)));
+      && ![...placeCards.keys(), ...weatherRoots.keys()].some(card => card.contains(i)));
   // Loaded ones only, by their own size (a tile shows a tiny blurred stand-in
   // at full size while its photo loads).
   const images = [...new Set(pictures.filter(i => (i.naturalWidth || 0) >= 120).map(img).filter(Boolean))].slice(0, 10);

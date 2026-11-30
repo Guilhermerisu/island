@@ -873,6 +873,11 @@ Item {
       else if (/^(text|quote|math)$/.test(k)) out.push(linked(b))
       else if (k === "code") { out.push(""); out.push(b.text); out.push("") }
       else if (k === "table") (b.rows || []).forEach(function(r) { out.push(r.join("\t")) })
+      // (The conditions now, then the week: "Mon: Cloudy, 26°/19°".)
+      else if (k === "weather") {
+        out.push(b.text)
+        ;(b.days || []).forEach(function(d) { out.push(d.day + ": " + d.condition + ", " + d.high + "/" + d.low) })
+      }
       else if (k === "quiz") {
         if (b.title) { out.push(""); out.push(b.title) }
         var qs = b.questions || []
@@ -913,7 +918,7 @@ Item {
   function handleOverview(result) {
     // The account's conversations (the menu's, and the title): the page's
     // first ones merged into those loaded further down (see moreThreads).
-    if (result.state === "chart") { chartRedrawn(result); return }
+    if (result.state === "redrawn") { redrawn(result); return }
     if (result.state === "forgot") { forgot(result.id, result.ok); return }
     if (result.state === "meta") {
       pageOpen = true
@@ -1042,9 +1047,13 @@ Item {
       rows.push({ kind: "asked", text: t.asked || "", pictures: t.pictures || [], turn: k })
       if ((t.photos || []).length) rows.push({ kind: "photos", photos: t.photos, turn: k })
       if ((t.links || []).length) rows.push({ kind: "links", links: t.links, turn: k })
-      // (Each chart its place among its answer's: see chartPeriod.)
-      var charts = 0
-      ;(t.blocks || []).forEach(function(b) { rows.push(Object.assign({}, b, { turn: k }, b.kind === "chart" ? { chartIndex: charts++ } : {})) })
+      // (Each chart and weather card its place among its answer's own: see
+      // press.)
+      var nth = {}
+      ;(t.blocks || []).forEach(function(b) {
+        var place = /^(chart|weather)$/.test(b.kind) ? { nth: nth[b.kind] = (nth[b.kind] === undefined ? 0 : nth[b.kind] + 1) } : {}
+        rows.push(Object.assign({}, b, { turn: k }, place))
+      })
       if (k < turnIndex && t.note) rows.push({ kind: "notice", text: t.note, action: "", turn: k })
       else if (k < turnIndex) rows.push({ kind: "sources", sources: t.sources || [], blocks: (t.sources || []).length ? [] : t.blocks || [],
                                      copy: copyable(t.blocks), turn: k })
@@ -1203,23 +1212,25 @@ Item {
       threadsJob.running = true
     }
   }
-  // A finance chart's period (see google/ChartBlock): pressed on Google's
-  // page, kept open while the conversation is (see overview.py's
-  // "period"), the chart drawn anew from what it reads then, in its place.
-  // One at a time; meanwhile that chart dims, the dots over it.
-  readonly property bool chartsLive: google && pageOpen && runner.running
-  property string chartWaiting: ""
-  function chartPeriod(turn, index, key) {
-    if (!chartsLive || chartWaiting) return
-    chartWaiting = turn + ":" + index
-    runner.write("period " + turn + " " + index + " " + key + "\n")
+  // A button of Google's own pressed on its page, kept open while the
+  // conversation is: a finance chart's period (see google/ChartBlock,
+  // overview.py's "period"), a weather card's day (google/WeatherCard,
+  // "day"). The block is read anew then and put in its place. One at a
+  // time; meanwhile that block dims, the dots over it.
+  readonly property bool pageLive: google && pageOpen && runner.running
+  // The block being redrawn ("<kind>:<turn>:<its place among its kind>").
+  property string redrawing: ""
+  function press(kind, turn, index, command, value) {
+    if (!pageLive || redrawing) return
+    redrawing = kind + ":" + turn + ":" + index
+    runner.write(command + " " + turn + " " + index + " " + value + "\n")
   }
-  function chartRedrawn(result) {
-    chartWaiting = ""
+  function redrawn(result) {
+    redrawing = ""
     if (!result.block) return
     var swap = function(list) {
       var n = 0
-      return list.map(function(b) { return b.kind === "chart" && n++ === result.index ? result.block : b })
+      return list.map(function(b) { return b.kind === result.kind && n++ === result.index ? result.block : b })
     }
     if (result.turn === turnIndex) blocks = swap(blocks)
     else if (result.turn < pastTurns.length) {
@@ -2110,7 +2121,7 @@ Item {
             // one line of text, rich (bold, italics) when it has any.
             Item {
               id: textHolder
-              visible: !/^(table|image|code|products|places|map|generated|making|quiz|choices|file|video|chart|match|graph|asked|photos|links|sources|notice)$/.test(block.kind)
+              visible: !/^(table|image|code|products|places|map|generated|making|quiz|choices|file|video|chart|match|weather|graph|asked|photos|links|sources|notice)$/.test(block.kind)
               width: parent.width
               height: visible ? blockText.implicitHeight : 0
               // A quote's bar.
@@ -2362,7 +2373,8 @@ Item {
               id: card
               readonly property var kinds: ({ code: codeCard, table: tableCard, places: placeCards, map: mapBlock,
                                               products: productShelf, quiz: quizBlock, choices: choiceBlock, file: fileCard,
-                                              video: videoCard, chart: chartBlock, match: matchCard, graph: graphBlock })
+                                              video: videoCard, chart: chartBlock, match: matchCard, weather: weatherCard,
+                                              graph: graphBlock })
               width: parent.width
               sourceComponent: kinds[block.kind] || null
               visible: !!item && item.shown !== false
@@ -2383,6 +2395,7 @@ Item {
             Component { id: videoCard; VideoCard { answer: answerView; block: card.parent } }
             Component { id: chartBlock; ChartBlock { answer: answerView; block: card.parent } }
             Component { id: matchCard; MatchCard { answer: answerView; block: card.parent } }
+            Component { id: weatherCard; WeatherCard { answer: answerView; block: card.parent } }
             Component { id: graphBlock; GraphBlock { answer: answerView; block: card.parent } }
             // A file Google's making (or the island fetching, for its
             // preview): a pill where its card will be.

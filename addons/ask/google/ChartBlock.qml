@@ -11,7 +11,7 @@ import "../../../components"
 // range shown beside them); a summary's rows under the card.
 // Under the pointer each line's marker sits on it there, the lines on past
 // it faded, the rows' figures as they were then. A period pressed is
-// pressed on Google's page (see AnswerView's chartPeriod), the chart drawn
+// pressed on Google's page (see AnswerView's press), the chart drawn
 // anew from it.
 Column {
   id: chart
@@ -53,11 +53,11 @@ Column {
   }
   // This chart's place: its answer, and its own among the answer's charts.
   readonly property int turn: block.kind === "chart" ? block.modelData.turn || 0 : 0
-  readonly property int index: block.kind === "chart" ? block.modelData.chartIndex || 0 : 0
+  readonly property int index: block.modelData.nth || 0
   // A period pressed and not drawn yet.
-  readonly property bool waiting: answer.chartWaiting === turn + ":" + index
+  readonly property bool waiting: answer.redrawing === "chart:" + turn + ":" + index
   // Pressable while Google's page is there (the conversation's open).
-  readonly property bool live: answer.chartsLive
+  readonly property bool live: answer.pageLive
 
   // Its lines on top, in Google's order: a currency's "1 US dollar is
   // equal to" (its title, when Google makes it one), small, and its value
@@ -229,7 +229,7 @@ Column {
             hoverEnabled: true
             enabled: chart.live && !chart.waiting && !period.modelData.on
             cursorShape: Qt.PointingHandCursor
-            onClicked: chart.answer.chartPeriod(chart.turn, chart.index, period.modelData.key)
+            onClicked: chart.answer.press("chart", chart.turn, chart.index, "period", period.modelData.key)
           }
         }
       }

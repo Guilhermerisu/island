@@ -127,7 +127,7 @@ def site_domain(source):
     return ""
 
 
-PICTURE_KEYS = ("src", "img", "icon", "original", "crest")
+PICTURE_KEYS = ("src", "img", "icon", "original", "crest", "scene")
 
 # Waits for the carousel's photos: every tile set out holding one, or none
 # new for ~1s once some are in; ~4s at most (see await_photos).
@@ -255,6 +255,9 @@ def save_answer(result, folder):
             wanted += [(team.get("crest"), ICON_MAX) for team in block.get("teams") or []]
         elif block.get("kind") == "photos":
             wanted += [(src, PICTURE_MAX) for src in block.get("photos") or []]
+        elif block.get("kind") == "weather":
+            wanted += [(block.get("scene"), PICTURE_MAX), (block.get("icon"), ICON_MAX)]
+            wanted += [(row.get("icon"), ICON_MAX) for row in (block.get("hours") or []) + (block.get("days") or [])]
         elif block.get("kind") == "generated":
             wanted += [(block.get("src"), MADE_MAX), (block.get("original"), MADE_MAX)]
         for item in block.get("items", []) if block.get("kind") in ("places", "products") else []:
@@ -316,6 +319,11 @@ def save_answer(result, folder):
         elif kind == "match":
             for team in block.get("teams") or []:
                 team["crest"] = picture(team.get("crest"), ICON_MAX)
+        elif kind == "weather":
+            block["scene"] = picture(block.get("scene"))
+            block["icon"] = picture(block.get("icon"), ICON_MAX)
+            for row in (block.get("hours") or []) + (block.get("days") or []):
+                row["icon"] = picture(row.get("icon"), ICON_MAX)
         elif kind == "table" and block.get("icons"):
             block["icons"] = [[picture(src, ICON_MAX) if src else "" for src in row] for row in block["icons"]]
         for cite in block.get("cites") or []:
@@ -1652,10 +1660,33 @@ def read_answer(query, light, account, url, view=None, images=(), thread=None):
             except ValueError:
                 read = {}
             charts = [b for b in read.get("blocks") or [] if b.get("kind") == "chart"]
-            if index < len(charts):
-                emit({"state": "chart", "turn": at, "index": index, "block": charts[index]})
-            else:
-                emit({"state": "chart", "turn": at, "index": index, "block": None})
+            emit({"state": "redrawn", "kind": "chart", "turn": at, "index": index,
+                  "block": charts[index] if index < len(charts) else None})
+            continue
+        elif command.startswith("day "):
+            # A weather card's day ("day <answer> <card> <day>"), as a
+            # chart's period: pressed on the page, the card read again
+            # once its hours change, its pictures kept, and sent alone.
+            try:
+                at, index, day = (int(x) for x in command.split()[1:4])
+            except ValueError:
+                continue
+            run_js_async(view, WEATHER_DAY, {"turn": str(at), "index": str(index), "day": str(day)}, GLib, Gtk)
+            try:
+                read = json.loads(run_js(script_for(at)) or "{}")
+            except ValueError:
+                read = {}
+            cards = [b for b in read.get("blocks") or [] if b.get("kind") == "weather"]
+            block = cards[index] if index < len(cards) else None
+            if block:
+                # (Into its answer's own folder, as it was kept: the same
+                # pictures, the same files, nothing loaded again. A new
+                # conversation's first answer has folder 0, any other its
+                # place + 1.)
+                kept = {"blocks": [block]}
+                save_answer(kept, turn_folder(0 if at == 0 and not thread else at + 1))
+                block = (kept["blocks"] or [None])[0]
+            emit({"state": "redrawn", "kind": "weather", "turn": at, "index": index, "block": block})
             continue
         elif command.startswith("threads "):
             # The account's conversations, further down its list.
@@ -1812,6 +1843,29 @@ button.click();
 for (let t = 0; t < 80; t++) {
   await sleep(100);
   if (shape() && shape() !== before) { await sleep(250); return "moved" }
+}
+return "same";
+"""
+
+
+# A weather card's day pressed (see overview.js's weather: the card `index`
+# of the answer `turn`, its day `day`), then a wait till its hours change
+# (6s at most). "moved", "same", or why not.
+WEATHER_DAY = SLEEP + r"""
+const box = [...document.querySelectorAll('[data-subtree~="aimc"]')][+turn];
+if (!box) return "no answer";
+const cards = [...box.querySelectorAll("article")].filter(a => a.querySelector("[role=list] [role=listitem] img[alt]")
+  && [...a.querySelectorAll("button[aria-label]")].some(b => /°/.test(b.getAttribute("aria-label"))));
+const card = cards[+index];
+if (!card) return "no card";
+const button = [...card.querySelectorAll("button[aria-label]")].filter(b => /°/.test(b.getAttribute("aria-label")) && b.querySelector("img[alt]"))[+day];
+if (!button) return "no day";
+const hours = () => { const list = card.querySelector("[role=list]"); return list ? list.innerText : "" };
+const before = hours();
+button.click();
+for (let t = 0; t < 60; t++) {
+  await sleep(100);
+  if (hours() !== before) { await sleep(250); return "moved" }
 }
 return "same";
 """
