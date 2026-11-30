@@ -1209,11 +1209,14 @@ def attached(path):
     return {"uri": "data:%s;base64,%s" % (kind, base64.b64encode(data).decode()), "name": os.path.basename(path)}
 
 
+# The pause the page scripts wait with (put before each that waits).
+SLEEP = "const sleep = ms => new Promise(r => setTimeout(r, ms));\n"
+
+
 # Pictures (and other files) and words put to AI Mode as a person would:
 # pasted into its question box (pictures scaled to 1600px at most), once
 # they're in the words typed, and sent. Returns "sent", or why not.
-ASK_WITH_PICTURES = """
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+ASK_WITH_PICTURES = SLEEP + """
 let box = null;
 for (let t = 0; t < 50 && !box; t++) {
   box = [...document.querySelectorAll("textarea")].find(e => e.getBoundingClientRect().width > 0);
@@ -1639,7 +1642,7 @@ def read_answer(query, light, account, url, view=None, images=(), thread=None):
             Gtk.main()
 
     if thread:
-        result = read_thread(thread, light, account, view, run_js, pause, script_for, poll)
+        result = read_thread(thread, account, view, run_js, lambda code, args: run_js_async(view, code, args, GLib, Gtk), pause, script_for, poll)
     else:
         GLib.timeout_add_seconds(TIMEOUT, time_up, poll["t0"])
         Gtk.main()
@@ -1788,18 +1791,50 @@ return "sent";
 """
 
 
-# One of the account's conversations, opened from the side bar's list (in
-# the page even while the bar is shut), on AI Mode's own page.
-OPEN_THREAD = """(() => {
-  const b = [...document.querySelectorAll("[data-thread-id]")].find(e => e.getAttribute("data-thread-id") === %s);
-  if (b) b.click();
-  return b ? "opened" : "missing";
-})()"""
+# The side bar's list of the account's conversations (it holds only the
+# rows it shows, more as it's scrolled): sideList(), with the box that
+# scrolls it (`box`, or null), the bar opened first if it's shut (its first
+# button, top left); null with no list at all.
+SIDE_LIST = SLEEP + r"""
+const sideList = async () => {
+  const first = document.querySelector("[data-thread-id]");
+  if (!first) return null;
+  const list = first.closest("[role=list]") || first.parentElement;
+  if (!list.getBoundingClientRect().height || !first.getBoundingClientRect().width) {
+    const open = [...document.querySelectorAll("button")].find(b => { const r = b.getBoundingClientRect(); return r.width > 0 && r.x < 80 && r.y < 150 && b.getAttribute("aria-hidden") !== "true" });
+    if (open) { open.click(); await sleep(900); }
+  }
+  let box = list;
+  while (box && !(box.scrollHeight > box.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+  return { box };
+};
+"""
+
+
+# One of the account's conversations (its `id`), opened from the side bar's
+# list, on AI Mode's own page: there already (the bar shut or not), or
+# further down the list, scrolled to.
+OPEN_THREAD = SIDE_LIST + r"""
+const find = () => [...document.querySelectorAll("[data-thread-id]")].find(e => e.getAttribute("data-thread-id") === id);
+let row = find();
+if (!row) {
+  const side = await sideList();
+  const box = side && side.box;
+  for (let step = 0; box && !row && step < 120; step++) {
+    const before = box.scrollTop;
+    box.scrollTop = before + box.clientHeight * 0.8;
+    await sleep(350);
+    row = find();
+    if (box.scrollTop === before) break;
+  }
+}
+if (row) row.click();
+return row ? "opened" : "missing";
+"""
 # A finance chart's period button pressed (see overview.js's charts: the
 # chart `index` of the answer `turn`, the button with the `key`), then a
 # wait till its lines change (8s at most). "moved", "same", or why not.
-CHART_PERIOD = r"""
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+CHART_PERIOD = SLEEP + r"""
 const box = [...document.querySelectorAll('[data-subtree~="aimc"]')][+turn];
 if (!box) return "no answer";
 const svg = [...box.querySelectorAll("svg")].filter(s => s.querySelector("g[role=region]") && s.querySelector("polyline") && !s.closest("[data-ignore-copy]"))[+index];
@@ -1831,18 +1866,11 @@ THREADS = """JSON.stringify([...document.querySelectorAll("[data-thread-id]")].m
 # holds only the rows it shows: the bar opened, its first button at the top
 # left, and the list scrolled down a screen at a time), with how many there
 # are in all (`of`, each row's place in it: "Title, 12 of 300").
-MORE_THREADS = r"""
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+MORE_THREADS = SIDE_LIST + r"""
 const want = Number(count) || 10;
-const first = document.querySelector("[data-thread-id]");
-if (!first) return "[]";
-const list = first.closest("[role=list]") || first.parentElement;
-if (!list.getBoundingClientRect().height || !first.getBoundingClientRect().width) {
-  const open = [...document.querySelectorAll("button")].find(b => { const r = b.getBoundingClientRect(); return r.width > 0 && r.x < 80 && r.y < 150 && b.getAttribute("aria-hidden") !== "true" });
-  if (open) { open.click(); await sleep(900); }
-}
-let box = list;
-while (box && !(box.scrollHeight > box.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+const side = await sideList();
+if (!side) return "[]";
+const box = side.box;
 const seen = new Map();
 let total = 0;
 const read = () => {
@@ -1870,8 +1898,11 @@ return JSON.stringify(rows.slice(0, want));
 # row found (the list scrolled to it), its options button (the row's other
 # button) opened, the menu's last item (Delete) picked, and the dialog's
 # last button (its Delete) pressed.
-FORGET_THREAD = r"""
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+FORGET_THREAD = SLEEP + r"""
+// (The one before's menu and dialog gone first: still fading out, their
+// items would be taken for this one's.)
+const shown = sel => [...document.querySelectorAll(sel)].some(e => e.getBoundingClientRect().width > 0);
+for (let t = 0; t < 30 && shown("[role=menu], [role=menuitem], [role=dialog], [role=alertdialog]"); t++) await sleep(100);
 const find = () => [...document.querySelectorAll("[data-thread-id]")].find(b => b.getAttribute("data-thread-id") === id);
 const first = document.querySelector("[data-thread-id]");
 if (!first) return "no list";
@@ -1931,7 +1962,7 @@ THREAD_TOP = """(() => {
 })()"""
 
 
-def read_thread(thread, light, account, view, run_js, pause, script_for, poll):
+def read_thread(thread, account, view, run_js, run_async, pause, script_for, poll):
     """One of the account's conversations (its id), whole: AI Mode's page
     loaded, the conversation opened from its list, each answer read with
     what was asked for it and its pictures saved; printed as one
@@ -1944,8 +1975,7 @@ def read_thread(thread, light, account, view, run_js, pause, script_for, poll):
         pause(0.3)
         if not view.is_loading():
             break
-    mark("home loaded")
-    if run_js(OPEN_THREAD % json.dumps(thread)) != "opened":
+    if run_async(OPEN_THREAD, {"id": thread}) != "opened":
         emit({"state": "error", "error": "That conversation isn't in your Google account's history", "url": home})
         return {"state": "error"}
     count = 0
