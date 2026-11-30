@@ -1609,6 +1609,28 @@ def read_answer(query, light, account, url, view=None, images=(), thread=None):
             mark("forget %s" % gone)
             emit({"state": "forgot", "id": command[len("forget "):].strip(), "ok": gone == "deleted"})
             continue
+        elif command.startswith("period "):
+            # A finance chart's period ("period <answer> <chart> <key>": its
+            # answer's place in the conversation, its own among the
+            # answer's charts, the button's key): pressed on the page, the
+            # chart read again once it's redrawn, and sent alone.
+            try:
+                at, index, key = command.split()[1:4]
+                at, index = int(at), int(index)
+            except ValueError:
+                continue
+            moved = run_js_async(view, CHART_PERIOD, {"turn": str(at), "index": str(index), "key": key}, GLib, Gtk)
+            mark("period %s: %s" % (key, moved))
+            try:
+                read = json.loads(run_js(script_for(at)) or "{}")
+            except ValueError:
+                read = {}
+            charts = [b for b in read.get("blocks") or [] if b.get("kind") == "chart"]
+            if index < len(charts):
+                emit({"state": "chart", "turn": at, "index": index, "block": charts[index]})
+            else:
+                emit({"state": "chart", "turn": at, "index": index, "block": None})
+            continue
         elif command.startswith("threads "):
             # The account's conversations, further down its list.
             try:
@@ -1713,6 +1735,32 @@ OPEN_THREAD = """(() => {
   if (b) b.click();
   return b ? "opened" : "missing";
 })()"""
+# A finance chart's period button pressed (see overview.js's charts: the
+# chart `index` of the answer `turn`, the button with the `key`), then a
+# wait till its lines change (8s at most). "moved", "same", or why not.
+CHART_PERIOD = r"""
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const box = [...document.querySelectorAll('[data-subtree~="aimc"]')][+turn];
+if (!box) return "no answer";
+const svg = [...box.querySelectorAll("svg")].filter(s => s.querySelector("g[role=region]") && s.querySelector("polyline") && !s.closest("[data-ignore-copy]"))[+index];
+if (!svg) return "no chart";
+let root = svg;
+while (root.parentElement && root !== box && !root.querySelector("button[key]")) root = root.parentElement;
+const button = root.querySelector('button[key="' + key + '"]');
+if (!button) return "no button";
+// (Read anew each time: the page may draw a new chart in its place.)
+const charts = () => [...box.querySelectorAll("svg")].filter(s => s.querySelector("g[role=region]") && s.querySelector("polyline") && !s.closest("[data-ignore-copy]"));
+const shape = () => { const now = charts()[+index]; return now ? [...now.querySelectorAll("polyline")].map(p => p.getAttribute("points") || "").join("|") : "" };
+const before = shape();
+button.click();
+for (let t = 0; t < 80; t++) {
+  await sleep(100);
+  if (shape() && shape() !== before) { await sleep(250); return "moved" }
+}
+return "same";
+"""
+
+
 # The account's conversations, as overview.js reads them.
 THREADS = """JSON.stringify([...document.querySelectorAll("[data-thread-id]")].map(b => ({
   id: b.getAttribute("data-thread-id"),

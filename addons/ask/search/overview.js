@@ -585,6 +585,109 @@
     return { kind: "choices", text: "", questions, send: send ? send.innerText.trim() : "" };
   };
 
+  // A finance chart (a stock's, a currency's): Google's SVG chart (axes
+  // marked as regions, a polyline a line) with its period buttons (each
+  // with a key: 1D, 5D, 1M…), and around it its own lines: its title, when
+  // it's from, a legend, a summary table, a currency's converter. Read whole
+  // (see readChart), its box found from the chart up to its buttons, the
+  // table and converter beside it, and its short lines above.
+  const lca = (a, b) => { const seen = new Set(); for (let x = a; x; x = x.parentElement) seen.add(x); for (let y = b; y; y = y.parentElement) if (seen.has(y)) return y; return null };
+  const chartRoots = new Set([...answerRoot.querySelectorAll("svg")]
+    .filter(svg => svg.querySelector("g[role=region]") && svg.querySelector("polyline") && !svg.closest("[data-ignore-copy]"))
+    .map(svg => {
+      let root = svg;
+      while (root.parentElement && root !== answerRoot && !root.querySelector("button[key]")) root = root.parentElement;
+      // (Only one near: never as far as the answer's words.)
+      for (const extra of [answerRoot.querySelector("table caption"), answerRoot.querySelector("input[type=number]")]) {
+        const both = extra && lca(root, extra);
+        if (both && both !== answerRoot && !both.querySelector("li, p") && both.querySelectorAll("[role=heading]").length <= 1) root = both;
+      }
+      while (root.parentElement && root.parentElement !== answerRoot) {
+        const up = root.parentElement;
+        if (up.querySelector("li, p, strong, b") || up.innerText.length - root.innerText.length > 80) break;
+        root = up;
+      }
+      return root;
+    }));
+  // Its parts: every line (each polyline with points, its colour, its
+  // points over the chart's size, 0 to 1), the axes' labels where they
+  // sit, the period buttons (the one on), the range shown, the legend, the
+  // summary's rows, the converter's two sides, and its own short lines.
+  const readChart = root => {
+    const svg = [...root.querySelectorAll("svg")].find(x => x.querySelector("g[role=region]") && x.querySelector("polyline"));
+    const box = (svg.getAttribute("viewBox") || "0 0 1 1").split(/[\s,]+/).map(Number);
+    const [vx, vy, vw, vh] = box.length === 4 && box[2] > 0 && box[3] > 0 ? box : [0, 0, 1, 1];
+    const seen = new Set();
+    const lines = [...svg.querySelectorAll("polyline")].map(line => {
+      const pts = (line.getAttribute("points") || "").trim().split(/[\s,]+/).map(Number);
+      const key = pts.slice(0, 6).join(",") + pts.length;
+      if (pts.length < 4 || seen.has(key)) return null;
+      seen.add(key);
+      const points = [];
+      for (let i = 0; i + 1 < pts.length; i += 2) points.push([+((pts[i] - vx) / vw).toFixed(4), +((pts[i + 1] - vy) / vh).toFixed(4)]);
+      const st = getComputedStyle(line);
+      return { color: st.stroke && st.stroke !== "none" ? st.stroke : "", points };
+    }).filter(Boolean);
+    // (An area under a line: a filled shape in the chart.)
+    const area = !!svg.querySelector("polygon, linearGradient");
+    const where = (el, axis) => {
+      try { const b = el.getBBox(); return axis === "x" ? +((b.x + b.width / 2 - vx) / vw).toFixed(4) : +((b.y + b.height / 2 - vy) / vh).toFixed(4) } catch (e) { return 0 }
+    };
+    const regions = [...svg.querySelectorAll("g[role=region]")];
+    const labels = (g, axis) => g ? [...g.querySelectorAll("text")].map(t => ({ text: t.textContent.trim(), at: where(t, axis) })).filter(l => l.text) : [];
+    const xRegion = regions.find(g => g.querySelector("g[role=button]")) || regions[0];
+    const yRegion = regions.find(g => g !== xRegion);
+    const periods = [...root.querySelectorAll("button[key]")].filter(b => b.getAttribute("key") !== "DEFAULT" && b.innerText.trim())
+      .map(b => ({ key: b.getAttribute("key"), label: b.innerText.trim(), on: b.getAttribute("aria-pressed") === "true" }));
+    // The range shown ("29 Oct 2026 - 27 Nov 2026"): a line of its own
+    // beside the buttons, else their range button's label.
+    const rangeButton = root.querySelector('button[key="DEFAULT"]');
+    const rangeLine = [...root.querySelectorAll("div, span")].find(e => e.childElementCount === 0 && !e.closest("button, svg")
+      && /\S\s[-–]\s\S/.test(e.textContent) && e.textContent.trim().length < 60 && /\d/.test(e.textContent));
+    const legend = [...root.querySelectorAll("button[data-index]")].filter(b => b.querySelector("svg rect"))
+      .map(b => ({ label: b.innerText.trim(), color: getComputedStyle(b.querySelector("rect")).fill }));
+    const table = [...root.querySelectorAll("table")].find(t => t.querySelector("caption"));
+    const rows = table ? [...table.querySelectorAll("tbody tr")].map(r => [...r.querySelectorAll("td")].map(c => c.innerText.trim())) : [];
+    const side = input => {
+      const parts = [...input.parentElement.children].filter(c => c !== input).map(c => c.innerText.trim()).filter(Boolean);
+      return { symbol: parts[0] || "", name: parts[parts.length - 1] || "", value: input.value };
+    };
+    const inputs = [...root.querySelectorAll("input[type=number]")];
+    const converter = inputs.length === 2 ? { from: side(inputs[0]), to: side(inputs[1]) } : null;
+    // When it's from ("27 Nov, 18:05 BRT · Morningstar"): the line with the
+    // data's disclaimer, without it.
+    const noteBox = a => {
+      let e = a;
+      while (e.parentElement && e.parentElement !== root && e.parentElement.innerText.length < 100 && !e.parentElement.querySelector("[role=heading]")) e = e.parentElement;
+      return e;
+    };
+    const noted = [...root.querySelectorAll("a[href*=googlefinance], a[href*=disclaimer]")].map(a => [a, noteBox(a)]);
+    const note = noted.map(([a, e]) => e.innerText.replace(a.innerText, "").replace(/\s*•\s*/g, " · ")
+      .replace(/^[\s·]+|[\s·]+$/g, "").replace(/\s+/g, " ").trim()).find(Boolean) || "";
+    const heading = root.querySelector("[role=heading]");
+    // Its own lines above the rest (a converter's "1 X is Y"): the words
+    // before its first field or the chart, its title's aside.
+    const lead = [];
+    const stop = [inputs[0] && inputs[0].parentElement, svg, root.querySelector("button")].filter(Boolean);
+    const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let t = texts.nextNode(); t; t = texts.nextNode()) {
+      if (stop.some(x => x.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING)) break;
+      const words = t.textContent.trim();
+      if (words && !(heading && heading.contains(t)) && !noted.some(([, e]) => e.contains(t)) && t.parentElement.checkVisibility()) lead.push(words);
+    }
+    // Opened on a day's range (its own button on, the times across it):
+    // that's 1D's, marked so.
+    const rangeText = rangeLine ? rangeLine.textContent.trim() : "";
+    if (!periods.some(p => p.on) && /\d{1,2}:\d{2}\s*[-–]\s*\d{1,2}:\d{2}\s*$/.test(rangeText)) {
+      const day = periods.find(p => p.key === "1D");
+      if (day) day.on = true;
+    }
+    return { kind: "chart", title: heading ? heading.innerText.trim() : "", lead, note,
+             range: rangeLine ? rangeLine.textContent.trim() : rangeButton ? rangeButton.getAttribute("aria-label") || "" : "", periods, legend, lines, area,
+             x: labels(xRegion, "x"), y: labels(yRegion, "y"), rows, converter,
+             text: [heading ? heading.innerText.trim() : "", ...lead].filter(Boolean).join(" ") };
+  };
+
   const pushQuiz = root => { const quiz = readQuiz(root); if (quiz.loading || quiz.questions.length) push(quiz) };
   // Before a quiz is there at all, Google marks the box it's making it in
   // busy (its "Loading quiz…" line in it, no words of the answer): a quiz
@@ -605,6 +708,7 @@
     if (n.nodeType !== 1 || quickBoxes.has(n)) return;
     if (quizRoots.has(n)) { pushQuiz(n); return }
     if (choiceRoots.has(n)) { const choices = readChoices(n); if (choices.questions.length) push(choices); return }
+    if (chartRoots.has(n)) { push(readChart(n)); return }
     // The page's own status lines (loading, progress, live notes): not the
     // answer ("Loading quiz…" can show a moment before or after its box is
     // marked busy).

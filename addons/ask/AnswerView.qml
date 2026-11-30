@@ -861,6 +861,7 @@ Item {
     // The account's conversations (the menu's, and the title): the page's
     // first ones merged into those loaded further down (see moreThreads).
     if (result.state === "forgot") { forgot(result.id, result.ok); return }
+    if (result.state === "chart") { chartRedrawn(result); return }
     if (result.state === "meta") {
       pageOpen = true
       takeThreads(result.threads || [], !!result.more)
@@ -955,7 +956,9 @@ Item {
       rows.push({ kind: "asked", text: t.asked || "", pictures: t.pictures || [], turn: k })
       if ((t.photos || []).length) rows.push({ kind: "photos", photos: t.photos, turn: k })
       if ((t.links || []).length) rows.push({ kind: "links", links: t.links, turn: k })
-      ;(t.blocks || []).forEach(function(b) { rows.push(Object.assign({}, b, { turn: k })) })
+      // (Each chart its place among its answer's: see chartPeriod.)
+      var charts = 0
+      ;(t.blocks || []).forEach(function(b) { rows.push(Object.assign({}, b, { turn: k }, b.kind === "chart" ? { chartIndex: charts++ } : {})) })
       if (k < turnIndex) rows.push({ kind: "sources", sources: t.sources || [], blocks: (t.sources || []).length ? [] : t.blocks || [],
                                      copy: copyable(t.blocks), turn: k })
     }
@@ -1112,6 +1115,32 @@ Item {
       threadsJob.command = ["python3", ask.overviewScript, "--threads", ask.account ? String(ask.account.index) : "0", count]
       threadsJob.running = true
     }
+  }
+  // A finance chart's period (see google/ChartBlock): pressed on Google's
+  // page, kept open while the conversation is (see overview.py's
+  // "period"), the chart drawn anew from what it reads then, in its place.
+  // One at a time; meanwhile that chart dims, the dots over it.
+  readonly property bool chartsLive: google && pageOpen && runner.running
+  property string chartWaiting: ""
+  function chartPeriod(turn, index, key) {
+    if (!chartsLive || chartWaiting) return
+    chartWaiting = turn + ":" + index
+    runner.write("period " + turn + " " + index + " " + key + "\n")
+  }
+  function chartRedrawn(result) {
+    chartWaiting = ""
+    if (!result.block) return
+    var swap = function(list) {
+      var n = 0
+      return list.map(function(b) { return b.kind === "chart" && n++ === result.index ? result.block : b })
+    }
+    if (result.turn === turnIndex) blocks = swap(blocks)
+    else if (result.turn < pastTurns.length) {
+      var past = pastTurns.slice()
+      past[result.turn] = Object.assign({}, past[result.turn], { blocks: swap(past[result.turn].blocks || []) })
+      pastTurns = past
+    }
+    compose()
   }
   // One of them deleted, on Google (the menu's trash): gone from the list
   // at once, Google told behind it, one after another (so several can go in
@@ -1930,7 +1959,7 @@ Item {
             // one line of text, rich (bold, italics) when it has any.
             Item {
               id: textHolder
-              visible: !/^(table|image|code|products|places|map|generated|making|quiz|choices|file|video|asked|photos|links|sources|notice)$/.test(block.kind)
+              visible: !/^(table|image|code|products|places|map|generated|making|quiz|choices|file|video|chart|asked|photos|links|sources|notice)$/.test(block.kind)
               width: parent.width
               height: visible ? blockText.implicitHeight : 0
               // A quote's bar.
@@ -2181,6 +2210,7 @@ Item {
             ChoiceBlock { answer: answerView; block: parent; width: parent.width }
             FileCard { answer: answerView; block: parent; width: parent.width }
             VideoCard { answer: answerView; block: parent; width: parent.width }
+            ChartBlock { answer: answerView; block: parent; width: parent.width }
             // A file Google's making (or the island fetching, for its
             // preview): a pill where its card will be.
             GeneratingPill {
