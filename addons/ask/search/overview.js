@@ -336,6 +336,8 @@
     const out = [""];
     const go = n => {
       if (n.nodeType === 3) { out[out.length - 1] += n.textContent; return }
+      // (A formula as its text, as in the answer's words: see formulaOf.)
+      if (n.nodeType === 1 && (n.localName === "math" || n.hasAttribute("data-xpm-math-type"))) { out[out.length - 1] += formulaOf(n)[0]; return }
       // (A citation chip has its site's icon; a product's name can be a
       // labelled link too.)
       // (A box with display: contents has no box of its own, so it never
@@ -398,7 +400,10 @@
     const go = n => {
       const tag = n.localName, k = kids(n);
       if (tag === "mi") { const t = n.textContent.trim(); return [t, t.length === 1 && /\p{L}/u.test(t) ? "<i>" + esc(t) + "</i>" : esc(t)] }
-      if (/^(mn|mtext|ms)$/.test(tag)) { const t = n.textContent.trim(); return [t, esc(t)] }
+      if (/^(mn|ms)$/.test(tag)) { const t = n.textContent.trim(); return [t, esc(t)] }
+      // (Text keeps its spaces, as a space of its own does: Light Energy.)
+      if (tag === "mtext") { const t = n.textContent.replace(/\s+/g, " "); return [t, esc(t)] }
+      if (tag === "mspace") return [" ", " "];
       if (tag === "mo") {
         const t = n.textContent.trim();
         // A binary operator gets spaces, unless it opens its row (a sign).
@@ -410,6 +415,17 @@
       if (tag === "msub" && parts.length === 2) return [parts[0][0] + script(parts[1][0], SUB, "_"), parts[0][1] + "<sub>" + parts[1][1] + "</sub>"];
       if (tag === "msubsup" && parts.length === 3) return [parts[0][0] + script(parts[1][0], SUB, "_") + script(parts[2][0], SUP, "^"),
         parts[0][1] + "<sub>" + parts[1][1] + "</sub><sup>" + parts[2][1] + "</sup>"];
+      // An arrow with words over it (Google's own element, as its LaTeX's
+      // \xrightarrow): see latex.
+      if (tag === "xrightarrow" || tag === "xleftarrow") {
+        const arrow = tag === "xrightarrow" ? "→" : "←", p = parts.map(x => x[0]).join("").trim(), r = parts.map(x => x[1]).join("").trim();
+        return p ? [" " + arrow + " (" + p + ") ", " " + arrow + "<sup>" + r + "</sup> "] : [" " + arrow + " ", " " + arrow + " "];
+      }
+      // Over or under its base (an arrow's words, a limit's): raised or
+      // lowered after it.
+      if (/^(mover|munder)$/.test(tag) && parts.length === 2) return tag === "mover"
+        ? [parts[0][0] + " (" + parts[1][0].trim() + ") ", parts[0][1] + "<sup>" + parts[1][1] + "</sup> "]
+        : [parts[0][0] + script(parts[1][0], SUB, "_"), parts[0][1] + "<sub>" + parts[1][1] + "</sub>"];
       if (tag === "mfrac" && parts.length === 2) return [grouped(parts[0][0].trim()) + "/" + grouped(parts[1][0].trim()),
         (grouped(parts[0][0].trim()) === parts[0][0].trim() ? parts[0][1] : "(" + parts[0][1] + ")") + "/" + (grouped(parts[1][0].trim()) === parts[1][0].trim() ? parts[1][1] : "(" + parts[1][1] + ")")];
       if (tag === "msqrt") { const t = parts.map(x => x[0]).join("").trim(), r = parts.map(x => x[1]).join("").trim(); return grouped(t) === t ? ["√" + t, "√" + r] : ["√(" + t + ")", "√(" + r + ")"] }
@@ -436,7 +452,10 @@
     const join = list => {
       let p = "", r = "";
       list.forEach((t, k) => {
-        const spaced = t.op && (/^[=±∓≠≈≤≥<>→⇒↔⇔∈]$/.test(t.p) || (k > 0 && !list[k - 1].op));
+        // (A sign, not an operation, after an opening bracket or a comma:
+        // (−2π, −1).)
+        const sign = k > 0 && /[([{,]$/.test(list[k - 1].p);
+        const spaced = t.op && (/^[=±∓≠≈≤≥<>→⇒↔⇔∈]$/.test(t.p) || (k > 0 && !list[k - 1].op && !sign));
         p += spaced ? " " + t.p + " " : t.p;
         r += spaced ? " " + t.r + " " : t.r;
       });
@@ -466,11 +485,36 @@
           return n ? val(script(n, SUP, "") + root[0], "<sup>" + esc(n) + "</sup>" + root[1]) : val(root[0], root[1]);
         }
         if (/^(h|v)?phantom$/.test(name)) { arg(); return null }
+        // An arrow with words over it (\xrightarrow{light}): the arrow,
+        // its words after it, raised.
+        if (name === "xrightarrow" || name === "xleftarrow") {
+          ws();
+          if (src[i] === "[") { const end = src.indexOf("]", i); i = end + 1 }
+          const over = arg(), arrow = name === "xrightarrow" ? "→" : "←";
+          return over.p ? val(" " + arrow + " (" + over.p + ") ", " " + arrow + "<sup>" + over.r + "</sup> ") : op(arrow);
+        }
+        // Something with a mark over it (\overset{a}{b}): b, a raised.
+        if (name === "overset" || name === "stackrel") {
+          const over = arg(), base = arg(), gap = /^[=±∓≠≈≤≥<>→←⇒⇔↔]$/.test(base.p) ? " " : "";
+          return val(gap + base.p + script(over.p, SUP, "^") + gap, gap + base.r + "<sup>" + over.r + "</sup>" + gap);
+        }
         if (/^(left|right|big|Big|bigg|Bigg)$/.test(name)) { ws(); return src[i] === "\\" ? item() : val(src[i++] === "." ? "" : src[i - 1]) }
-        if (/^(text|mathrm|mathbf|mathit|operatorname|textbf|textit)$/.test(name)) { const t = arg(); return val(t.p, t.r.replace(/<\/?i>/g, "")) }
+        // Text mode (\text{Light Energy}): its words as written, spaces
+        // kept; a font (\mathrm{H_2O}) is still a formula.
+        if (/^(text|textbf|textit|operatorname)$/.test(name)) {
+          ws();
+          if (src[i] !== "{") return arg();
+          let depth = 1, j = i + 1;
+          for (; j < src.length && depth; j++) depth += src[j] === "{" ? 1 : src[j] === "}" ? -1 : 0;
+          const words = src.slice(i + 1, j - 1).replace(/\\([{}%$&#_ ])/g, "$1").replace(/[{}]/g, "").replace(/\s+/g, " ");
+          i = j;
+          return val(words);
+        }
+        if (/^(mathrm|mathbf|mathit)$/.test(name)) { const t = arg(); return val(t.p, t.r.replace(/<\/?i>/g, "")) }
         if (GREEK[name]) return val(GREEK[name]);
         if (SYMBOL[name]) return /^[{}%$&#_∞…⋯°]$/.test(SYMBOL[name]) ? val(SYMBOL[name]) : op(SYMBOL[name]);
-        if (/^[,;:! ]$|^(quad|qquad)$/.test(name)) return null;
+        if (name === "!") return null;
+        if (/^[,;: ]$|^(quad|qquad)$/.test(name)) return val(" ");
         return val(name);
       }
       if (/[0-9.]/.test(c)) { const m = /^[0-9.]+/.exec(src.slice(i)); i += m[0].length; return val(m[0]) }
@@ -496,6 +540,13 @@
     const all = seq(undefined);
     return [all.p, all.r];
   };
+  // A formula (MathML, or pictures carrying their LaTeX), as
+  // [plain, rich].
+  const formulaOf = n => {
+    const m = n.localName === "math" ? n : n.querySelector("math");
+    return m ? mathml(m) : latex([...n.querySelectorAll("img[data-xpm-latex]")].map(i => i.getAttribute("data-xpm-latex")).join(" "));
+  };
+
   // A formula in a line: Google puts a word joiner (U+2060) right after it.
   const joined = n => {
     for (let s = n; s && s !== panel; s = s.parentElement) {
@@ -973,9 +1024,7 @@
     // with Google's word joiner after it) joins the text. In MathML, or
     // drawn as pictures carrying their LaTeX.
     if (n.localName === "math" || n.hasAttribute("data-xpm-math-type")) {
-      const m = n.localName === "math" ? n : n.querySelector("math");
-      const [plain, rich] = m ? mathml(m)
-        : latex([...n.querySelectorAll("img[data-xpm-latex]")].map(i => i.getAttribute("data-xpm-latex")).join(" "));
+      const [plain, rich] = formulaOf(n);
       if (!plain) return;
       if (n.getAttribute("data-xpm-math-type") === "block" && !joined(n)) push({ kind: "math", text: plain, rich });
       else { if (!cur) open("text"); cur.text += plain; cur.rich += rich }
