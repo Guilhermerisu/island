@@ -733,6 +733,12 @@
       text: names.join(" × ") });
     i++;
   }
+  // A graph Google draws (a function's): a sandboxed frame the page can't
+  // read into. Its place kept, the island draws the function itself, its
+  // formula found in the answer's words (see the graph blocks below).
+  const graphFrames = [...answerRoot.querySelectorAll('iframe[src*="usercontent.goog"]')].filter(f => f.checkVisibility());
+  graphFrames.forEach((f, k) => f.setAttribute("data-island-graph", String(k)));
+
   // A picture of the answer's named so (its alt: "Flamengo", "Flamengo
   // logo"), for a table's header (see its cells' pictures).
   const pictureNamed = name => {
@@ -754,7 +760,10 @@
   // it), so the page remembers the boxes it has seen a map in.
   const mapBoxes = window.__islandMapBoxes || (window.__islandMapBoxes = new WeakSet());
   for (const grid of panel.querySelectorAll("[data-map-skeleton-grid]")) { const box = grid.closest('[aria-busy]'); if (box) mapBoxes.add(box) }
-  const pushMaking = box => { if (!quizRoots.size && !mapBoxes.has(box) && !box.querySelector('[data-artifact-type="map"]')) push({ kind: "quiz", text: "", title: "", total: 0, loading: true, questions: [] }) };
+  // (A graph's frame has a busy box beside it, or around it: not a quiz;
+  // nor, before its frame's in, an empty one: a quiz's says it's loading.)
+  const byGraph = box => !!(box.parentElement && box.parentElement.querySelector('iframe[src*="usercontent.goog"]'));
+  const pushMaking = box => { if (!quizRoots.size && !mapBoxes.has(box) && !byGraph(box) && box.textContent.trim() && !box.querySelector('[data-artifact-type="map"]')) push({ kind: "quiz", text: "", title: "", total: 0, loading: true, questions: [] }) };
   // A box skipped whole (buttons' labels, hidden ones) can hold a quiz.
   const quizzesIn = n => {
     for (const root of quizRoots) if (root !== n && n.contains(root)) pushQuiz(root);
@@ -767,13 +776,19 @@
     if (choiceRoots.has(n)) { const choices = readChoices(n); if (choices.questions.length) push(choices); return }
     if (chartRoots.has(n)) { push(readChart(n)); return }
     if (matchRoots.has(n)) { push(matchRoots.get(n)); return }
+    if (n.tagName === "IFRAME" && n.hasAttribute("data-island-graph")) {
+      const r = n.getBoundingClientRect();
+      push({ kind: "graph", graph: +n.getAttribute("data-island-graph"), w: Math.round(r.width), h: Math.round(r.height) });
+      return;
+    }
     // The page's own status lines (loading, progress, live notes): not the
     // answer ("Loading quiz…" can show a moment before or after its box is
     // marked busy).
     if (n.matches("[role=status], [role=progressbar], [aria-live]:not([aria-live=off])")) return;
     // Beside a quiz in its own box: Google's lines about making it.
     if ([...quizRoots].some(r => r.parentElement && r.parentElement.contains(n) && !r.contains(n) && !n.contains(r) && n.textContent.length < 120)) return;
-    if (n.getAttribute("aria-busy") === "true" && ![...quizRoots].some(r => r.contains(n))) { pushMaking(n); return }
+    // (A graph's busy box: read as ever, its frame in it or beside it.)
+    if (n.getAttribute("aria-busy") === "true" && ![...quizRoots].some(r => r.contains(n)) && !n.querySelector('iframe[src*="usercontent.goog"]')) { pushMaking(n); if (!byGraph(n)) return }
     if (/^(SCRIPT|STYLE|BUTTON|TEXTAREA|SVG)$/i.test(n.tagName) || n.hasAttribute("data-src-id")) return;
     // Dialogs (save to Drive, feedback) aren't the answer.
     if (n.matches("[role=dialog], [role=alertdialog], [aria-modal=true], dialog, g-dialog")) return;
@@ -1026,6 +1041,22 @@
   const presized = [...panel.querySelectorAll("[data-is-server-presized-tile]")]
     .filter(t => !t.querySelector("a[data-pid], a[href*='/maps/dir/']") && !t.closest('[data-artifact-type="map"]'));
   const imageSlots = Math.min(10, Math.max(images.length, panel.querySelectorAll("[data-im]").length, presized.length));
+
+  // Each graph's function: the first "y = …" or "f(x) = …" in the
+  // answer's words (its formulas read as text), else in what was asked.
+  const graphs = blocks.filter(b => b.kind === "graph");
+  if (graphs.length) {
+    const said = blocks.map(b => b.text || "").join("\n").replace(/\u2060/g, "");
+    // (After its "=", only what a formula is made of: numbers, x, signs,
+    // powers, brackets, constants and functions; the words after it left.)
+    const piece = /^\s*(?:\d+(?:[.,]\d+)?|x|[²³⁴⁵⁶⁷⁸⁹¹⁰⁻]+|[-+−–*/·×^()√π|]|sen|sin|cos|tan|tg|log|ln|sqrt|abs|pi|e(?![a-zà-ú]))/i;
+    const found = [...said.matchAll(/(?:^|[^\w])(y|f\s*\(\s*x\s*\))\s*=/gi)].map(m => {
+      let rest = said.slice(m.index + m[0].length), formula = "";
+      for (let t = piece.exec(rest); t; t = piece.exec(rest)) { formula += t[0]; rest = rest.slice(t[0].length) }
+      return /x/i.test(formula) ? formula.trim() : "";
+    }).filter(Boolean);
+    graphs.forEach((g, i) => { g.formula = found[i] || found[0] || "" });
+  }
 
   // An image being made: its box without a picture yet, or Google's
   // "Generating image…" line.

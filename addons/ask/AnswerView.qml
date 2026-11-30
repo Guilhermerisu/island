@@ -1959,7 +1959,7 @@ Item {
             // one line of text, rich (bold, italics) when it has any.
             Item {
               id: textHolder
-              visible: !/^(table|image|code|products|places|map|generated|making|quiz|choices|file|video|chart|match|asked|photos|links|sources|notice)$/.test(block.kind)
+              visible: !/^(table|image|code|products|places|map|generated|making|quiz|choices|file|video|chart|match|graph|asked|photos|links|sources|notice)$/.test(block.kind)
               width: parent.width
               height: visible ? blockText.implicitHeight : 0
               // A quote's bar.
@@ -2212,6 +2212,7 @@ Item {
             VideoCard { answer: answerView; block: parent; width: parent.width }
             ChartBlock { answer: answerView; block: parent; width: parent.width }
             MatchCard { answer: answerView; block: parent; width: parent.width }
+            GraphBlock { answer: answerView; block: parent; width: parent.width }
             // A file Google's making (or the island fetching, for its
             // preview): a pill where its card will be.
             GeneratingPill {
@@ -2311,9 +2312,11 @@ Item {
           }
         }
         // Google still at it with the words all written (no mark it's done
-        // for a moment): a quiz on its way. Its pill, where it'll be.
+        // for a moment): a quiz on its way. Its pill, where it'll be. (Not
+        // for a graph's: Google's frame still loading, the island's drawn.)
         GeneratingPill {
           visible: answer.stillMaking && !(answer.quizItem && answer.quizItem.visible)
+            && !answer.blocks.some(function(b) { return b.kind === "graph" })
           height: visible ? implicitHeight : 0
           answer: answerView
           text: "Generating quiz…"
