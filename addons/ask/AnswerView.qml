@@ -1380,19 +1380,26 @@ Item {
         var result
         try { result = JSON.parse(line) } catch (e) { return }
         if (result.state === "verified") answer.verified = true
+        // Google's check shown in a window: the island out of its way (at
+        // rest, ringed while it waits; never over the window).
+        else if (result.state === "checking") { answer.checkShown = true; answer.host.view = "rest" }
       }
     }
     // Let through: asked again (see verify); not (the check closed):
-    // Google's check again. Either way the island has the keyboard back.
+    // Google's check again. Either way the island has the keyboard back,
+    // and, stepped aside for the check, opens again.
     onExited: {
       answer.handOver(false)
       if (!answer.verified) showBlocked()
       else if (answer.verifyThread) answer.resume()
       else answer.start(answer.question)
       answer.verified = false
+      if (answer.checkShown) answer.host.view = "answer"
+      answer.checkShown = false
     }
   }
   property bool verified: false
+  property bool checkShown: false
   function showBlocked() {
     busy = false
     text = turnIndex > 0 ? "Google wants to check it's you. Verify once, and your message goes again."

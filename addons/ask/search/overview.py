@@ -845,6 +845,8 @@ def verify(query, light=False, account=None):
         window.show_all()
         to_empty_workspace(GLib)
         seen["window"] = window
+        # (The island steps out of its way: see AnswerView's verifier.)
+        emit({"state": "checking"})
         return False
 
     def finish():
