@@ -123,29 +123,10 @@ Addon {
   }
   Process { id: removeJob; onExited: askAddon.removeNext() }
 
-  // The settings: "Google account", a menu of the accounts (as the answer's),
-  // with WebKit there; "Install WebKit" without it (not wired up yet).
-  function optionShown(key) { return key === "webkit" ? !webkitReady : key === "account" ? webkitReady : true }
+  // The settings: "Install WebKit", without it (not wired up yet; the
+  // accounts are the answer's: see google/AccountButton).
+  function optionShown(key) { return key === "webkit" ? !webkitReady : true }
   function buttonLabel(key) { return key === "webkit" ? "Install WebKit" : "" }
-  function optionChoices(key) {
-    if (key !== "account") return null
-    if (!signedIn) return [{ label: accountBusy ? "Signing in…" : "Sign in", value: "signin" }]
-    return accounts.map(function(a) {
-      return { label: a.email + (a.signedIn === false ? " (signed out)" : ""), value: a.index }
-    }).concat([{ label: "Add account", value: "add" }, { label: "Sign out of all accounts", value: "out" }])
-  }
-  function optionValue(key) { return key === "account" ? (account ? account.index : "signin") : undefined }
-  function optionPicked(key, value) {
-    if (key !== "account") return false
-    if (value === "signin" || value === "add") signIn()
-    else if (value === "out") signOut()
-    else {
-      var a = accounts.filter(function(x) { return x.index === value })[0]
-      if (a && a.signedIn === false) signInAs(a.email)
-      else switchAccount(value)
-    }
-    return true
-  }
 
   property string question: ""
   // The pictures asked about with it (pasted into the search; Google only).
