@@ -66,6 +66,7 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 TIMEOUT = 30
 TIMEOUT_MAKING = 120
+TIMEOUT_THINKING = 60
 T0 = time.time()
 BROWSER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
 
@@ -1387,7 +1388,7 @@ def read_answer(query, light, account, url, view=None, images=(), thread=None):
         if result.get("generating"):
             poll["still"] = 0
             return
-        if result.get("state") in ("blocked", "signin", "unreadable"):
+        if result.get("state") in ("blocked", "signin", "unreadable", "failed"):
             finish(result)
         elif result.get("state") == "ok":
             if poll["shape"] is None:
@@ -1547,9 +1548,16 @@ def read_answer(query, light, account, url, view=None, images=(), thread=None):
     def time_up(t0):
         if poll["t0"] != t0:
             return False                         # (a round since)
-        if (poll["making"] or poll.get("quizzing") or (poll.get("thinking") and poll["shape"] is None)) \
-                and time.time() - t0 < TIMEOUT_MAKING:
+        if (poll["making"] or poll.get("quizzing")) and time.time() - t0 < TIMEOUT_MAKING:
             return True                          # making an image, a quiz, a file: keep waiting
+        # Thinking longer with nothing written yet: a minute at most (past
+        # it, Google's stuck: said, not waited on for good).
+        if poll.get("thinking") and poll["shape"] is None and time.time() - t0 < TIMEOUT_THINKING:
+            return True
+        # Nothing written at all: Google didn't answer (its own "something
+        # went wrong" comes long after), not a search without an answer.
+        if poll["shape"] is None and (poll["last"] or {}).get("state") in (None, "none"):
+            return finish({"state": "timeout"})
         return finish(poll["last"])
 
     told = {"threads": None}

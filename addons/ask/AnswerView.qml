@@ -187,7 +187,9 @@ Item {
   // system's chooser, a file previewed in the user's app; the island down
   // to the dots too, out of its way, still there, till it closes: see
   // pickFiles, openOutside.)
-  readonly property bool waiting: (thinking && !inChat) || elsewhere
+  readonly property bool waiting: (thinking && !inChat) || elsewhere || cancelling
+  // Stopped from its dots (see cancelSearch): kept as the dots as it closes.
+  property bool cancelling: false
   property bool elsewhere: false
   // (Held open meanwhile: no keybinding closes it or moves it to the
   // background; only the chooser closing ends it.)
@@ -400,6 +402,13 @@ Item {
     interval: answer.ask.keptFor
     onTriggered: answer.dismiss()
   }
+  // A search stopped for good (a right click on its dots): gone, the
+  // island closed.
+  function cancelSearch() {
+    cancelling = true
+    host.view = "rest"
+    dismiss()
+  }
   // The answer gone: its search stopped, its files deleted.
   function dismiss() {
     queued = null
@@ -563,7 +572,7 @@ Item {
     words = String(words || "").trim()
     pictures = pictures || []
     if ((!words && !pictures.length) || busy || !written) return
-    if (!runner.running) {
+    if (!runner.running && !stoppedThread) {
       ask.question = words
       ask.questionImages = pictures
       start(words)
@@ -577,8 +586,9 @@ Item {
   // in as the first did.
   property string lastCommand: ""
   function goOn(message, command, pictures) {
+    // (A turn that didn't come, or was stopped, keeps its note.)
     pastTurns = pastTurns.concat([{ asked: asked, pictures: turnIndex === 0 ? (ask.questionImages || []).slice() : askedPictures,
-                                    blocks: blocks, sources: sources, photos: images, links: links }])
+                                    blocks: blocks, sources: sources, photos: images, links: links, note: turnNote }])
     askedPictures = pictures || []
     freshTurn()
     settledRows = blockModel.count
@@ -587,8 +597,25 @@ Item {
     lastCommand = command
     busy = true
     compose()
-    runner.write(command + "\n")
+    // (The page closed, a reply stopped: the conversation opened again
+    // on Google, the message sent once it's open: see resume.)
+    if (runner.running) runner.write(command + "\n")
+    else if (stoppedThread) { verifyThread = stoppedThread; stoppedThread = ""; resume() }
     attach()
+  }
+  // A reply stopped on its way (its loading bubble's ×): its page closed,
+  // the turn marked so; the conversation (its id, the open one's) goes on
+  // from the next message (see goOn).
+  property string stoppedThread: ""
+  // The first message of a new conversation stopped: nothing to go on
+  // with yet, back to the hub (it fades in as the island morphs to it).
+  function cancelTurn() {
+    if (turnIndex === 0 && fromHub) { enterHub(); return }
+    var open = threads.filter(function(t) { return t.current })[0]
+    stoppedThread = open ? open.id : ""
+    busy = false
+    failTurn("You stopped this answer.")
+    runner.running = false
   }
   // One of the account's conversations (its id, from the menu), opened
   // whole (see overview.py's read_thread), to go on with.
@@ -655,9 +682,11 @@ Item {
   // once.
   property int lastOpened: -1
   function clear() {
+    stoppedThread = ""
     // (Out of the hub: whatever clears it starts something else, a search,
     // a conversation opened from the menu; enterHub sets it after.)
     hub = false
+    cancelling = false
     pastTurns = []
     askedPictures = []
     lastOpened = -1
@@ -702,6 +731,7 @@ Item {
     googleDone = false
     generatingLabel = ""
     turnNote = ""
+    canRetry = false
     sourcesFooter.open = false
   }
   // Runs `command`; one still running (a conversation's page kept open)
@@ -904,6 +934,10 @@ Item {
       setBlocks(result.blocks || [])
     } else if (result.state === "none") {
       text = "No AI Overview for this search."
+    } else if (result.state === "timeout" || result.state === "failed") {
+      // Google didn't answer (it gave up, or said so: its own words then).
+      text = result.message || "Couldn't answer this one."
+      canRetry = true
     } else if (result.state === "unreadable") {
       // Google answered, but its page changed beyond what the island reads:
       // the answer's a click away, in the browser.
@@ -921,16 +955,36 @@ Item {
     } else {
       error = String(result.error || "Couldn't search Google")
     }
-    // A later answer in the conversation that didn't come: said in its
-    // place, the conversation kept above it (Google's check keeps its
-    // Verify, below).
-    if (turnIndex > 0 && !/^(ok|blocked|signin)$/.test(result.state)) failTurn(error || text)
+    // An answer in a conversation that didn't come (a later one, or the
+    // first of one begun in the hub): said in its place, the conversation
+    // kept above it (Google's check keeps its Verify, below).
+    if (inChat && !/^(ok|blocked|signin)$/.test(result.state)) failTurn(error || text)
     busy = false
     compose()
   }
   // A later answer that didn't come: why, in Google's place (see the
   // "notice" row), the conversation kept above it.
   property string turnNote: ""
+  // Google didn't answer the message (see "timeout"): its notice offers to
+  // send it again.
+  property bool canRetry: false
+  function retry() {
+    if (busy) return
+    canRetry = false
+    turnNote = ""
+    text = ""
+    if (runner.running && turnIndex > 0) {
+      busy = true
+      compose()
+      runner.write(lastCommand + "\n")
+      attach()
+    } else {
+      // (The first message, or the page gone: asked anew, as it was.)
+      var q = asked
+      hub = inChat
+      start(q)
+    }
+  }
   function failTurn(why) {
     error = ""
     text = why
@@ -959,7 +1013,8 @@ Item {
       // (Each chart its place among its answer's: see chartPeriod.)
       var charts = 0
       ;(t.blocks || []).forEach(function(b) { rows.push(Object.assign({}, b, { turn: k }, b.kind === "chart" ? { chartIndex: charts++ } : {})) })
-      if (k < turnIndex) rows.push({ kind: "sources", sources: t.sources || [], blocks: (t.sources || []).length ? [] : t.blocks || [],
+      if (k < turnIndex && t.note) rows.push({ kind: "notice", text: t.note, action: "", turn: k })
+      else if (k < turnIndex) rows.push({ kind: "sources", sources: t.sources || [], blocks: (t.sources || []).length ? [] : t.blocks || [],
                                      copy: copyable(t.blocks), turn: k })
     }
     pastTurns.forEach(turn)
@@ -967,7 +1022,7 @@ Item {
     // Google's check, a sign-in, a later answer that didn't come: said in
     // Google's place, its button (if it has one) with it.
     if (blocked || needsSignin || turnNote)
-      rows.push({ kind: "notice", text: turnNote || text, action: blocked ? "verify" : needsSignin ? "signin" : "", turn: turnIndex })
+      rows.push({ kind: "notice", text: turnNote || text, action: blocked ? "verify" : needsSignin ? "signin" : canRetry ? "retry" : "", turn: turnIndex })
     setRows(rows)
   }
   function setRows(list) {
@@ -1085,7 +1140,7 @@ Item {
           + String(runnerErr.text || "").trim().split("\n").slice(-3).join(" | "))
       if (answer.busy && !answer.text && !answer.error) {
         var why = code === 0 ? "No answer came back" : (String(runnerErr.text || "").trim().split("\n").pop() || "Couldn't get an answer")
-        if (answer.google && answer.turnIndex > 0) answer.failTurn(why)
+        if (answer.google && answer.inChat) answer.failTurn(why)
         else answer.error = why
       }
       answer.busy = false
@@ -1427,6 +1482,7 @@ Item {
     blocked = false
     text = ""
     turnNote = ""
+    canRetry = false
     busy = true
     compose()
     handOver(true)
@@ -1621,12 +1677,18 @@ Item {
     // Thinking, for the first answer (searching, Google's check, a
     // conversation opening): the dots alone, at the island's resting
     // height. Closed, the search goes on in the background (see
-    // onActiveChanged).
+    // onActiveChanged); a right click on them stops it for good.
     Item {
       visible: answer.waiting
       Layout.fillWidth: true
       Layout.preferredHeight: answer.host.clockHeight
       ThinkingDots { anchors.centerIn: parent; running: answer.waiting && answer.active }
+      MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.RightButton
+        enabled: answer.busy && !answer.elsewhere
+        onClicked: answer.cancelSearch()
+      }
     }
 
     // The answer in large type, like Siri; it grows as words stream in.
@@ -2180,7 +2242,7 @@ Item {
                     wrapMode: Text.Wrap
                     color: answer.host.theme.text
                     font.family: answer.host.theme.textFontFamily
-                    font.pixelSize: answer.host.theme.size.body
+                    font.pixelSize: answer.host.theme.size.title3
                     lineHeight: 1.15
                   }
                   PillButton {
@@ -2189,9 +2251,11 @@ Item {
                     visible: noticeBubble.action !== "" && block.live
                     strong: true
                     label: noticeBubble.action === "verify" ? (verifier.running ? "Verifying…" : "Verify")
+                      : noticeBubble.action === "retry" ? "Try again"
                       : answer.ask.accountBusy ? "Signing in…" : "Sign in to Google"
-                    enabled: !verifier.running && !answer.ask.accountBusy
-                    onClicked: noticeBubble.action === "verify" ? answer.verify() : answer.ask.signIn()
+                    enabled: !verifier.running && !answer.ask.accountBusy && !answer.busy
+                    onClicked: noticeBubble.action === "verify" ? answer.verify()
+                      : noticeBubble.action === "retry" ? answer.retry() : answer.ask.signIn()
                   }
                 }
               }
@@ -2325,7 +2389,20 @@ Item {
             radius: answer.host.theme.px(20)
             topLeftRadius: answer.host.theme.px(5)
             color: answer.host.theme.fill("raised")
-            ThinkingDots { anchors.centerIn: parent; running: loadingBubble.visible && answer.active }
+            ThinkingDots { anchors.centerIn: parent; opacity: stopHover.hovered ? 0 : 1; running: loadingBubble.visible && answer.active
+              Behavior on opacity { MotionAnimation { theme: answer.host.theme; pace: "quick"; curve: "fade" } } }
+            // Under the pointer: an × in the dots' place, to stop it.
+            HoverHandler { id: stopHover; cursorShape: Qt.PointingHandCursor }
+            Text {
+              anchors.centerIn: parent
+              text: "󰅖"
+              opacity: stopHover.hovered ? 1 : 0
+              Behavior on opacity { MotionAnimation { theme: answer.host.theme; pace: "quick"; curve: "fade" } }
+              color: answer.host.theme.text
+              font.family: answer.host.theme.fontFamily
+              font.pixelSize: answer.host.theme.px(16)
+            }
+            TapHandler { onTapped: answer.cancelTurn() }
           }
         }
         // Google still at it with the words all written (no mark it's done

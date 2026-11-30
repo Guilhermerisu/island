@@ -1073,6 +1073,13 @@
     graphs.forEach((g, i) => { g.formula = found[i] || found[0] || "" });
   }
 
+  // Google's own failure ("Something went wrong and an AI response wasn't
+  // generated"): the answer a single short line in italics, nothing else.
+  // (Only once Google's done: a line in italics can start an answer.)
+  const failure = answerDone && blocks.length === 1 && blocks[0].kind === "text" && !(blocks[0].cites || []).length
+    && /^<i>[^<]{8,140}<\/i>$/.test((blocks[0].rich || "").trim()) ? blocks[0].text.trim() : "";
+  if (failure) return JSON.stringify({ state: "failed", message: failure, turns, threads, url: location.href });
+
   // An image being made: its box without a picture yet, or Google's
   // "Generating image…" line.
   const making = [...panel.querySelectorAll('[id^="aim-img-"]')].some(box => ![...box.querySelectorAll("img")].some(i => i.naturalWidth > 0));
