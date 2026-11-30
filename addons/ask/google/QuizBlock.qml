@@ -261,7 +261,12 @@ Column {
           NumberAnimation { property: "scale"; from: 0.4; to: 1; duration: quiz.theme.motionDuration("morph"); easing.type: Easing.OutCubic }
         }
       }
-      displaced: Transition { NumberAnimation { property: "x"; duration: quiz.theme.motionDuration("morph"); easing.type: Easing.OutCubic } }
+      // (A piece still growing in when the next comes is grown the rest of
+      // the way as it moves, never left part-grown.)
+      displaced: Transition {
+        NumberAnimation { property: "x"; duration: quiz.theme.motionDuration("morph"); easing.type: Easing.OutCubic }
+        NumberAnimation { properties: "opacity,scale"; to: 1; duration: quiz.theme.motionDuration("morph"); easing.type: Easing.OutCubic }
+      }
       delegate: Item {
           id: segment
           required property int index

@@ -122,7 +122,7 @@ Column {
     Behavior on color { MotionColorAnimation { theme: chart.theme } }
     Behavior on border.color { MotionColorAnimation { theme: chart.theme } }
     HoverHandler { id: sideHover; cursorShape: Qt.IBeamCursor }
-    TapHandler { onTapped: if (!field.activeFocus) { field.forceActiveFocus(); field.selectAll() } }
+    TapHandler { onTapped: field.forceActiveFocus() }
     Text {
       id: symbol
       x: 14
@@ -145,6 +145,9 @@ Column {
       font.family: chart.theme.textFontFamily
       font.pixelSize: chart.theme.size.title3
       selectByMouse: true
+      // Taken, its value picked whole, to type over (after the click has
+      // placed the cursor).
+      onActiveFocusChanged: if (activeFocus) Qt.callLater(selectAll)
       validator: RegularExpressionValidator { regularExpression: /[0-9]*[.,]?[0-9]*/ }
       onTextEdited: { var n = parseFloat(text.replace(",", ".")); sideBox.edited(isFinite(n) ? n : 0) }
     }
