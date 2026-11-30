@@ -79,7 +79,16 @@
     }
     return note;
   };
-  const none = () => JSON.stringify({ state: answered() ? "unreadable" : "none", turns, threads, thinking: thinking(), loaded: document.readyState === "complete" });
+  // Google's "Generating image…" line, shown (it's set in the steps it
+  // shows while it works, outside the answer's box, as it sets out to make
+  // one; hidden once it's done).
+  const makingLine = () => [...document.querySelectorAll("body *")].find(e => !e.children.length
+    && /^(Gerando|Criando|Generating|Creating|Generando|Creando) imag/i.test(e.textContent.trim()) && e.getBoundingClientRect().width > 0);
+  const none = () => {
+    const line = makingLine();
+    return JSON.stringify({ state: answered() ? "unreadable" : "none", turns, threads, thinking: thinking(),
+      generating: line ? line.textContent.trim() : "", loaded: document.readyState === "complete" });
+  };
 
   // --- Helpers ---------------------------------------------------------------
   const abs = h => { try { return h ? new URL(h, location.href).href : "" } catch (e) { return "" } };
@@ -1081,11 +1090,11 @@
   if (failure) return JSON.stringify({ state: "failed", message: failure, turns, threads, url: location.href });
 
   // An image being made: its box without a picture yet, or Google's
-  // "Generating image…" line.
+  // "Generating image…" line (see makingLine).
   const making = [...panel.querySelectorAll('[id^="aim-img-"]')].some(box => ![...box.querySelectorAll("img")].some(i => i.naturalWidth > 0));
-  const makingLine = [...panel.querySelectorAll("*")].find(e => !e.children.length && /^(Gerando|Criando|Generating|Creating|Generando|Creando) imag/i.test(e.textContent.trim()));
+  const line = makingLine();
   return JSON.stringify({
-    generating: making || !!makingLine ? (makingLine ? makingLine.textContent.trim() : "…") : "",
+    generating: making || !!line ? (line ? line.textContent.trim() : "…") : "",
     state: answer.length ? "ok" : answerDone ? "unreadable" : "none",
     turns,
     asked: askedFor(answerRoot),

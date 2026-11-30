@@ -2037,7 +2037,10 @@ Item {
             // opening as its turn comes while the answer comes in (one shown
             // whole, from before or a conversation opened, is there at once).
             property real shown: 1
+            // (A pill alone, an image or a file being made: fading in on its
+            // own, never drawn in; see google/GeneratingPill.)
             readonly property bool opens: !written && kind !== "asked" && kind !== "sources"
+              && kind !== "making" && !(kind === "file" && !modelData.path)
             function open() {
               if (!opens || answer.landing || !(answer.busy || !answer.written) || index < answer.settledRows) return
               opening.stop()

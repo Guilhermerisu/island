@@ -1,22 +1,29 @@
 import QtQuick
 import QtQuick.Effects
 import QtQuick.Shapes
+import "../../../components"
 
 // While Google makes an image: a pill with its line ("Generating image…"),
-// Google's four colours circling its edge as a soft glow, and a faint wash
-// of them inside.
+// Google's four colours, a touch softened, circling its edge as a solid
+// line, and a faint wash of them inside.
 Item {
   id: pill
   required property var answer
   property string text: ""
   property bool running: true
   readonly property var theme: answer.host.theme
-  readonly property real rim: 2
+  readonly property real rim: 1.5
   implicitWidth: label.implicitWidth + 36
   implicitHeight: 38
 
-  // The edge: a conical sweep of Google's colours, turning, blurred to a
-  // glow, with the pill's middle laid over it (so only its rim shows).
+  // Fading in where it shows (never drawn in as the island grows to it).
+  opacity: 0
+  onVisibleChanged: if (visible) { opacity = 0; appear.restart() }
+  Component.onCompleted: if (visible) appear.restart()
+  MotionAnimation { id: appear; theme: pill.theme; target: pill; property: "opacity"; from: 0; to: 1; pace: "fade"; curve: "fade" }
+
+  // The edge: a conical sweep of Google's colours, turning, with the pill's
+  // middle laid over it (so only its rim shows).
   Item {
     id: sweepShape
     anchors.fill: parent
@@ -31,11 +38,11 @@ Item {
           centerX: pill.width / 2
           centerY: pill.height / 2
           angle: sweep.angle
-          GradientStop { position: 0.00; color: "#1a73e8" }
-          GradientStop { position: 0.25; color: "#d93025" }
-          GradientStop { position: 0.50; color: "#f9ab00" }
-          GradientStop { position: 0.75; color: "#1e8e3e" }
-          GradientStop { position: 1.00; color: "#1a73e8" }
+          GradientStop { position: 0.00; color: "#488fed" }
+          GradientStop { position: 0.25; color: "#e15951" }
+          GradientStop { position: 0.50; color: "#fabc33" }
+          GradientStop { position: 0.75; color: "#4ba565" }
+          GradientStop { position: 1.00; color: "#488fed" }
         }
         PathRectangle { width: pill.width; height: pill.height; radius: pill.height / 2 }
       }
@@ -44,14 +51,12 @@ Item {
   QtObject {
     id: sweep
     property real angle: 0
-    NumberAnimation on angle { running: pill.running; from: 0; to: 360; duration: 2400; loops: Animation.Infinite }
+    NumberAnimation on angle { running: pill.running; from: 0; to: 360; duration: 3600; loops: Animation.Infinite }
   }
   MultiEffect {
     anchors.fill: sweepShape
     source: sweepShape
-    blurEnabled: true
-    blur: 0.35
-    blurMax: 12
+    opacity: 0.85
   }
 
   // The middle: the island's background under a faint wash of the colours.
@@ -64,13 +69,13 @@ Item {
     Rectangle {
       anchors.fill: parent
       radius: parent.radius
-      opacity: 0.08
+      opacity: 0.04
       gradient: Gradient {
         orientation: Gradient.Horizontal
-        GradientStop { position: 0.00; color: "#1a73e8" }
-        GradientStop { position: 0.33; color: "#d93025" }
-        GradientStop { position: 0.66; color: "#f9ab00" }
-        GradientStop { position: 1.00; color: "#1e8e3e" }
+        GradientStop { position: 0.00; color: "#488fed" }
+        GradientStop { position: 0.33; color: "#e15951" }
+        GradientStop { position: 0.66; color: "#fabc33" }
+        GradientStop { position: 1.00; color: "#4ba565" }
       }
     }
     Text {
