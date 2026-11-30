@@ -52,6 +52,10 @@ Item {
   // Google needs an account for this (making images): Sign in opens its
   // sign-in, for the island's profile; signed in, the search runs again.
   property bool needsSignin: false
+  // WebKit gone since the island started (uninstalled meanwhile): said
+  // with Install WebKit (see AskAddon's installWebkit); the island told
+  // once the answer closes, so Ask doesn't switch to Claude under it.
+  property bool needsWebkit: false
   // Google making an image (or thinking longer): a pill ("Generating
   // image…", "Thinking…") where the image or answer will be, until it comes.
   property bool generating: false
@@ -411,6 +415,7 @@ Item {
   }
   // The answer gone: its search stopped, its files deleted.
   function dismiss() {
+    if (needsWebkit) ask.recheckWebkit()
     queued = null
     runner.running = false
     previewedFile = null
@@ -732,6 +737,7 @@ Item {
     generatingLabel = ""
     turnNote = ""
     canRetry = false
+    needsWebkit = false
     sourcesFooter.open = false
   }
   // Runs `command`; one still running (a conversation's page kept open)
@@ -951,7 +957,11 @@ Item {
     } else if (result.state === "offline") {
       error = "No internet connection."
     } else if (result.state === "missing") {
-      error = "Showing Google's AI Overview here needs WebKitGTK (webkit2gtk-4.1)."
+      text = "Google's answers need WebKit, which isn't installed."
+      needsWebkit = true
+      // (Asked from the launcher too: shown as the hub's first message is,
+      // the message up top, the notice in Google's place.)
+      fromHub = true
     } else {
       error = String(result.error || "Couldn't search Google")
     }
@@ -1021,8 +1031,8 @@ Item {
     turn({ asked: asked, pictures: turnIndex === 0 ? ask.questionImages || [] : askedPictures, blocks: blocks, photos: images, links: links }, turnIndex)
     // Google's check, a sign-in, a later answer that didn't come: said in
     // Google's place, its button (if it has one) with it.
-    if (blocked || needsSignin || turnNote)
-      rows.push({ kind: "notice", text: turnNote || text, action: blocked ? "verify" : needsSignin ? "signin" : canRetry ? "retry" : "", turn: turnIndex })
+    if (blocked || needsSignin || needsWebkit || turnNote)
+      rows.push({ kind: "notice", text: turnNote || text, action: blocked ? "verify" : needsSignin ? "signin" : needsWebkit ? "webkit" : canRetry ? "retry" : "", turn: turnIndex })
     setRows(rows)
   }
   function setRows(list) {
@@ -2252,10 +2262,12 @@ Item {
                     strong: true
                     label: noticeBubble.action === "verify" ? (verifier.running ? "Verifying…" : "Verify")
                       : noticeBubble.action === "retry" ? "Try again"
+                      : noticeBubble.action === "webkit" ? (answer.ask.installing ? "Installing…" : "Install WebKit")
                       : answer.ask.accountBusy ? "Signing in…" : "Sign in to Google"
                     enabled: !verifier.running && !answer.ask.accountBusy && !answer.busy
                     onClicked: noticeBubble.action === "verify" ? answer.verify()
-                      : noticeBubble.action === "retry" ? answer.retry() : answer.ask.signIn()
+                      : noticeBubble.action === "retry" ? answer.retry()
+                      : noticeBubble.action === "webkit" ? answer.ask.installWebkit() : answer.ask.signIn()
                   }
                 }
               }
@@ -2448,7 +2460,7 @@ Item {
       // (Kept, off, while Google's check or a sign-in is asked for: see the
       // "notice" row.)
       visible: answer.google && !answer.waiting && !answer.error
-      readonly property bool held: answer.blocked || answer.needsSignin
+      readonly property bool held: answer.blocked || answer.needsSignin || answer.needsWebkit
       // Not while an answer comes in, nor while it's still being written
       // out.
       readonly property bool waitsForAnswer: !answer.hub && (answer.busy || !answer.written)
@@ -2566,7 +2578,8 @@ Item {
         OverlayScrollbar { flickable: fieldView; parent: fieldView; theme: answer.host.theme; restThickness: 3; engagedThickness: 5; restAlpha: 0.22 }
         TextEdit {
           id: replyField
-          // (Held (Google's check, a sign-in): nothing typed till it's done.)
+          // (Held (Google's check, a sign-in, WebKit to install): nothing
+          // typed till it's done.)
           readOnly: replyBar.held
           // (Past a line, clear of the scrollbar's lane on the right.)
           width: fieldView.width - (replyBar.tall ? 14 : 0)
@@ -2595,7 +2608,9 @@ Item {
           Keys.onEnterPressed: answer.sendReply()
           Text {
             visible: replyField.text === ""
-            text: replyBar.held ? (answer.blocked ? "Verify to keep going" : "Sign in to keep going")
+            text: replyBar.held ? (answer.blocked ? "Verify to keep going"
+                : answer.needsWebkit ? (answer.ask.installing ? "Waiting for WebKit to install…" : "Install WebKit to keep going")
+                : "Sign in to keep going")
               : replyBar.waitsForAnswer ? "Google is answering…" : answer.hub ? "Ask anything" : "Reply to Google"
             color: answer.host.theme.placeholder
             font: replyField.font

@@ -49,6 +49,8 @@ Addon {
   // island closed out of its way; checked for every few seconds meanwhile,
   // for 15 minutes at most.
   property bool installing: false
+  // Looked for again (an answer found it gone: see AnswerView's needsWebkit).
+  function recheckWebkit() { if (!webkitCheck.running) webkitCheck.running = true }
   function installWebkit() {
     if (installing) return
     installing = true
