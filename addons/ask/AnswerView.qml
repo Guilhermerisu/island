@@ -1644,7 +1644,7 @@ Item {
   // enough for the answer.
   // (The hub a fifth narrower than a conversation: it widens into one as
   // its first message goes.)
-  readonly property int surfaceWidth: waiting ? 220 : hub ? 688 : google ? 860 : 580
+  readonly property int surfaceWidth: waiting ? 220 : hub ? 680 : google ? 780 : 580
   // (Its reply box growing and shrinking: the island follows softly.)
   readonly property bool surfaceCalm: google && !waiting
   readonly property int surfacePadding: waiting ? 0 : 28
