@@ -751,6 +751,17 @@
     return pic ? img(pic) : "";
   };
 
+  // Pictures shown in the answer where they are (a picture, a row of them:
+  // see the walk), kept out of the carousel on top.
+  const placed = new Set();
+  // A box of big pictures and next to no words (a list item that's a row
+  // of players' photos): its pictures, else none.
+  const galleryPictures = n => {
+    if (!(n instanceof HTMLElement) || n === answerRoot || n.querySelector("li, p, table, [role=heading]") || n.innerText.trim().length > 40) return [];
+    return [...n.querySelectorAll("img")].filter(i => !i.closest('[data-src-id], [data-ignore-copy], a[aria-label], a[data-pid], [data-artifact-type="map"], [id^="aim-img-"], [data-im]')
+      && (i.naturalWidth >= 120 || i.getBoundingClientRect().width >= 80) && img(i));
+  };
+
   const pushQuiz = root => { const quiz = readQuiz(root); if (quiz.loading || quiz.questions.length) push(quiz) };
   // Before a quiz is there at all, Google marks the box it's making it in
   // busy (its "Loading quiz…" line in it, no words of the answer): a quiz
@@ -776,6 +787,10 @@
     if (choiceRoots.has(n)) { const choices = readChoices(n); if (choices.questions.length) push(choices); return }
     if (chartRoots.has(n)) { push(readChart(n)); return }
     if (matchRoots.has(n)) { push(matchRoots.get(n)); return }
+    // A row of pictures in the answer's words (a list's players, say):
+    // a carousel of its own, there.
+    const row = galleryPictures(n);
+    if (row.length >= 2) { row.forEach(i => placed.add(i)); push({ kind: "photos", photos: row.map(img) }); return }
     if (n.tagName === "IFRAME" && n.hasAttribute("data-island-graph")) {
       const r = n.getBoundingClientRect();
       push({ kind: "graph", graph: +n.getAttribute("data-island-graph"), w: Math.round(r.width), h: Math.round(r.height) });
@@ -886,7 +901,7 @@
     // A picture in the answer (a chart, a diagram): not the carousel's, a
     // source's or a chip's.
     if (n.tagName === "IMG") {
-      if (!n.closest("[data-im], [data-src-id], a[aria-label]") && size(n) >= 120 && img(n)) push({ kind: "image", src: img(n), w: n.naturalWidth || n.width, h: n.naturalHeight || n.height });
+      if (!n.closest("[data-im], [data-src-id], a[aria-label]") && size(n) >= 120 && img(n)) { placed.add(n); push({ kind: "image", src: img(n), w: n.naturalWidth || n.width, h: n.naturalHeight || n.height }) }
       return;
     }
     // A table: its rows of cells (the header first, when it has one).
@@ -1030,7 +1045,7 @@
   // chip's, product's, place's or the map's, which show on their own.
   let pictures = [...panel.querySelectorAll("[data-im] img")];
   if (!pictures.length) pictures = [...panel.querySelectorAll("img")]
-    .filter(i => !i.closest('[data-src-id], [data-ignore-copy], a[aria-label], a[data-pid], [data-artifact-type="map"], [id^="aim-img-"]')
+    .filter(i => !placed.has(i) && !i.closest('[data-src-id], [data-ignore-copy], a[aria-label], a[data-pid], [data-artifact-type="map"], [id^="aim-img-"]')
       && ![...placeCards.keys()].some(card => card.contains(i)));
   // Loaded ones only, by their own size (a tile shows a tiny blurred stand-in
   // at full size while its photo loads).

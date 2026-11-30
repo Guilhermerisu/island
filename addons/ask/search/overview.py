@@ -260,6 +260,8 @@ def save_answer(result, folder):
             wanted += [(src, ICON_MAX) for row in block.get("icons") or [] for src in row]
         elif block.get("kind") == "match":
             wanted += [(team.get("crest"), ICON_MAX) for team in block.get("teams") or []]
+        elif block.get("kind") == "photos":
+            wanted += [(src, PICTURE_MAX) for src in block.get("photos") or []]
         elif block.get("kind") == "generated":
             wanted += [(block.get("src"), MADE_MAX), (block.get("original"), MADE_MAX)]
         for item in block.get("items", []) if block.get("kind") in ("places", "products") else []:
@@ -312,6 +314,12 @@ def save_answer(result, folder):
                 item.pop("pid", None)
         elif kind == "video":
             block["img"] = picture(block.get("img"))
+        elif kind == "photos":
+            # A row of pictures in the answer's words: the ones kept, or
+            # dropped without any.
+            block["photos"] = [p for p in (picture(src) for src in block.get("photos") or []) if p]
+            if not block["photos"]:
+                continue
         elif kind == "match":
             for team in block.get("teams") or []:
                 team["crest"] = picture(team.get("crest"), ICON_MAX)
