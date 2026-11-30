@@ -1903,8 +1903,9 @@ Item {
             // Arriving while Google writes: written out in turn, one block
             // after another, letter by letter at a reading pace (a little
             // quicker when Google gets well ahead), its last letters fading
-            // in; a block with no text of its own (a table, cards) fades in
-            // when its turn comes.
+            // in; a block with no text of its own (a card, code, a table, a
+            // chart) opens when its turn comes: its height growing, fading
+            // in, rising a little (see `shown`).
             readonly property string html: !!modelData.rich && kind !== "code" ? modelData.rich
                 .replace(/<b>/g, '<span style="font-weight:600">').replace(/<\/b>/g, "</span>")
                 .replace(/<code>/g, '<span style="font-family:monospace">').replace(/<\/code>/g, "</span>")
@@ -1923,7 +1924,7 @@ Item {
             onHoldingChanged: Qt.callLater(passOn)
             // (Next moment: passing it on changes what decides its turn.)
             onTypingChanged: Qt.callLater(passOn)
-            onTurnChanged: Qt.callLater(passOn)
+            onTurnChanged: { Qt.callLater(passOn); if (turn) open() }
             // Whatever comes while searching (as Google writes, its end) is
             // written out; only a block from before (a conversation opened
             // whole) shows whole.
@@ -1932,10 +1933,26 @@ Item {
               passOn()
               claimLatest()
               claimGrower()
+              if (turn) open()
             }
             visible: turn
-            opacity: turn ? 1 : 0
-            Behavior on opacity { enabled: answer.busy || block.typing; MotionAnimation { theme: answer.host.theme; pace: "standard"; curve: "fade" } }
+            // How far it's opened (0 to 1): a block with no text of its own
+            // opening as its turn comes while the answer comes in (one shown
+            // whole, from before or a conversation opened, is there at once).
+            property real shown: 1
+            readonly property bool opens: !written && kind !== "asked" && kind !== "sources"
+            function open() {
+              if (!opens || answer.landing || !(answer.busy || !answer.written) || index < answer.settledRows) return
+              opening.stop()
+              shown = 0
+              opening.start()
+            }
+            NumberAnimation { id: opening; target: block; property: "shown"; to: 1; duration: answer.host.theme.motionDuration("expressive") * 1.6; easing.type: Easing.OutCubic }
+            height: shown < 1 ? Math.round(implicitHeight * shown) : implicitHeight
+            clip: shown < 1
+            transform: Translate { y: (1 - block.shown) * 12 }
+            opacity: turn ? (block.opens ? block.shown : 1) : 0
+            Behavior on opacity { enabled: !block.opens && (answer.busy || block.typing); MotionAnimation { theme: answer.host.theme; pace: "standard"; curve: "fade" } }
             function typeOn(seconds) {
               var behind = block.letters - block.typed
               var pace = Math.min(600, 120 + behind * 1.2)
