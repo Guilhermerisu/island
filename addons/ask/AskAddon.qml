@@ -27,15 +27,44 @@ Addon {
   // Google's answers are read in WebKitGTK (see search/overview.py). Without
   // it, Ask switches to Claude for good (kept even if WebKit turns up later:
   // only installing it from the settings switches back), and the settings
-  // offer to install it.
+  // offer to install it (see installWebkit).
   property bool webkitReady: true
   Process {
+    id: webkitCheck
     running: true
     command: ["python3", "-c", "import gi; gi.require_version('WebKit2', '4.1'); from gi.repository import WebKit2"]
     onExited: function(code) {
       askAddon.webkitReady = code === 0
       if (!askAddon.webkitReady && askAddon.chosen === askAddon.providers.google)
         askAddon.host.addons.setOption("ask", "with", "claude")
+      // Installed from the settings: back to Google.
+      if (askAddon.webkitReady && askAddon.installing) {
+        askAddon.installing = false
+        askAddon.host.addons.setOption("ask", "with", "google")
+      }
+    }
+  }
+  // "Install WebKit": its packages installed in a terminal the user sees
+  // (sudo asks for the password there; see the host's runInTerminal), the
+  // island closed out of its way; checked for every few seconds meanwhile,
+  // for 15 minutes at most.
+  property bool installing: false
+  function installWebkit() {
+    if (installing) return
+    installing = true
+    installStarted = Date.now()
+    host.runInTerminal("if command -v omarchy-pkg-add >/dev/null; then omarchy-pkg-add webkit2gtk-4.1 python-gobject; "
+      + "else sudo pacman -S --needed webkit2gtk-4.1 python-gobject; fi")
+    host.view = "rest"
+  }
+  property real installStarted: 0
+  Timer {
+    running: askAddon.installing
+    interval: 3000
+    repeat: true
+    onTriggered: {
+      if (Date.now() - askAddon.installStarted > 15 * 60000) { askAddon.installing = false; return }
+      if (!webkitCheck.running) webkitCheck.running = true
     }
   }
   readonly property var chosen: providers[addon.option("with")] || providers.google
@@ -123,10 +152,11 @@ Addon {
   }
   Process { id: removeJob; onExited: askAddon.removeNext() }
 
-  // The settings: "Install WebKit", without it (not wired up yet; the
-  // accounts are the answer's: see google/AccountButton).
+  // The settings: "Install WebKit", without it (the accounts are the
+  // answer's: see google/AccountButton).
   function optionShown(key) { return key === "webkit" ? !webkitReady : true }
-  function buttonLabel(key) { return key === "webkit" ? "Install WebKit" : "" }
+  function buttonLabel(key) { return key === "webkit" ? (installing ? "Installing…" : "Install WebKit") : "" }
+  function buttonPressed(key) { if (key === "webkit") installWebkit() }
 
   property string question: ""
   // The pictures asked about with it (pasted into the search; Google only).

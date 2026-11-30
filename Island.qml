@@ -492,6 +492,16 @@ Item {
   // Held where it is (a view waiting on something outside the island: Ask's
   // file chooser): no keybinding or command moves it meanwhile.
   property bool viewHeld: false
+  // A command run where the user sees it (an install: sudo asks for the
+  // password there): the island's terminal, Omarchy's floating one (its
+  // logo, then Done or Failed); without it, the user's default terminal,
+  // kept open at the end till Enter.
+  function runInTerminal(command) {
+    Quickshell.execDetached(["sh", "-c",
+      'if command -v omarchy-launch-floating-terminal-with-presentation >/dev/null; then '
+      + 'exec omarchy-launch-floating-terminal-with-presentation "$1"; fi; '
+      + 'exec xdg-terminal-exec -e bash -c "$1; echo; read -rp \\"Press Enter to close\\""', "sh", command])
+  }
   function toggleView(name) {
     if (viewHeld) return view
     view = view === name ? "rest" : name
