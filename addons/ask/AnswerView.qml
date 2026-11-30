@@ -125,8 +125,10 @@ Item {
   readonly property real askedGap: host.theme.px(18)
   // (The first message, a conversation begun in the hub: the list's top,
   // no room above it.)
+  // (A conversation opened, its latest turn put in first, at the top:
+  // there, till the turns before it come in above.)
   readonly property real turnTop: !latestAsked ? -1 : turnIndex === 0 ? 0
-    : latestAsked.y > 0 ? latestAsked.y + askedGap : -1
+    : latestAsked.y > 0 ? latestAsked.y + askedGap : landing ? 0 : -1
   // The view moving by itself (`attached`: from a message sent, an answer
   // opened, the arrow below, till it's scrolled by hand; back at the end,
   // again): a turn making something (a quiz, an image, a file) keeps its
@@ -656,14 +658,42 @@ Item {
     links = last.links
     text = plainText(last.blocks)
     // Shown whole, at its end at once: not written out, nor scrolled down
-    // to (it's all there already).
+    // to (it's all there already). Its latest turn first (a few rows: the
+    // island opens onto it smoothly), the turns before it put in above,
+    // once it's open, a row a frame, the view kept at the end (see earlierRows).
     busy = false
-    setBlocks(last.blocks)
-    settledRows = blockModel.count
-    typingAt = blockModel.count
+    blocks = last.blocks
+    var rows = composedRows()
+    var from = rows.findIndex(function(r) { return r.turn === answer.turnIndex })
+    settledRows = rows.length
+    typingAt = rows.length
     landing = true
-    landed.restart()
+    earlierRows = rows.slice(0, Math.max(0, from))
+    setRows(rows.slice(Math.max(0, from)))
     attach()
+    if (earlierRows.length) earlierWait.restart()
+    else landed.restart()
+  }
+  // (Not while the island morphs to it: each row a moment's work, its
+  // frames would stall.)
+  Timer {
+    id: earlierWait
+    interval: answer.host.theme.motionDuration("morph") + 120
+    onTriggered: earlier.start()
+  }
+  // An opened conversation's rows still to put in above (see
+  // loadConversation): the last first, each at the top.
+  property var earlierRows: []
+  Timer {
+    id: earlier
+    interval: 16
+    repeat: true
+    onTriggered: {
+      var rows = answer.earlierRows
+      if (rows.length) blockModel.insert(0, { json: JSON.stringify(rows.pop()) })
+      answer.earlierRows = rows
+      if (!rows.length) { stop(); landed.restart() }
+    }
   }
   // A conversation opened whole: the view put at its end, no glide, while
   // it settles (pictures coming in, rows laid out).
@@ -705,6 +735,9 @@ Item {
     replyField.text = ""
     replyImages = []
     freshTurn()
+    earlierWait.stop()
+    earlier.stop()
+    earlierRows = []
     blockModel.clear()
     typingAt = 0
     expandedImage = ""
@@ -1016,6 +1049,11 @@ Item {
   // turn done, its sources; the latest turn's sources close the answer
   // (see sourcesFooter). Each row carries its turn.
   function compose() {
+    // (An opened conversation's still going in: the rest at once.)
+    if (earlier.running || earlierWait.running) { earlierWait.stop(); earlier.stop(); earlierRows = []; landed.restart() }
+    setRows(composedRows())
+  }
+  function composedRows() {
     var rows = []
     function turn(t, k) {
       rows.push({ kind: "asked", text: t.asked || "", pictures: t.pictures || [], turn: k })
@@ -1034,7 +1072,7 @@ Item {
     // Google's place, its button (if it has one) with it.
     if (blocked || needsSignin || needsWebkit || turnNote)
       rows.push({ kind: "notice", text: turnNote || text, action: blocked ? "verify" : needsSignin ? "signin" : needsWebkit ? "webkit" : canRetry ? "retry" : "", turn: turnIndex })
-    setRows(rows)
+    return rows
   }
   function setRows(list) {
     for (var i = 0; i < list.length; i++) {
@@ -1804,9 +1842,17 @@ Item {
         function onWheel() { answer.detach() }
       }
       onContentYChanged: if (!answer.attached && !answer.makingTurn && !viewGlide.running && contentY >= maxY - 2 && answer.session) answer.attached = true
-      // (Next moment: its end, maxY, is worked out from them after this.)
-      onContentHeightChanged: Qt.callLater(answer.keepInView)
-      onHeightChanged: Qt.callLater(answer.keepInView)
+      // (Next moment: its end, maxY, is worked out from them after this;
+      // a conversation landing (rows going in above): held at its end in
+      // the same frame, never seen jumping.)
+      function holdEnd() {
+        if (!answer.landing || !answer.attached) return false
+        viewGlide.stop()
+        contentY = Math.max(0, contentHeight - height)
+        return true
+      }
+      onContentHeightChanged: if (!holdEnd()) Qt.callLater(answer.keepInView)
+      onHeightChanged: if (!holdEnd()) Qt.callLater(answer.keepInView)
       // The view moving by itself (see attached).
       NumberAnimation { id: viewGlide; target: scroller; property: "contentY"; duration: answer.host.theme.scaled(260); easing.type: Easing.OutCubic }
       // More below what's shown (scrolled up, or a quiz kept in view with

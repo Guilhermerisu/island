@@ -1919,6 +1919,16 @@ THREAD_READY = """(() => {
   const boxes = [...document.querySelectorAll('[data-subtree~="aimc"]')];
   return boxes.length && boxes.every(b => b.getAttribute("data-complete") === "true") ? boxes.length : 0;
 })()"""
+# The conversation taken up to its start (Google brings its earlier answers
+# in as it's scrolled up to them): its first answer's scrolling box, and the
+# page, to the top.
+THREAD_TOP = """(() => {
+  const first = document.querySelector('[data-subtree~="aimc"]');
+  for (let e = first; e; e = e.parentElement)
+    if (e.scrollHeight > e.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(e).overflowY)) e.scrollTop = 0;
+  window.scrollTo(0, 0);
+  return true;
+})()"""
 
 
 def read_thread(thread, light, account, view, run_js, pause, script_for, poll):
@@ -1950,8 +1960,19 @@ def read_thread(thread, light, account, view, run_js, pause, script_for, poll):
     if not count:
         emit({"state": "error", "error": "Couldn't open that conversation", "url": home})
         return {"state": "error"}
-    # (Its pictures a moment to come in.)
-    pause(1.2)
+    # The whole of it: taken up to its start till no more answers come in
+    # (each one in, complete), its pictures meanwhile.
+    same = 0
+    for _ in range(60):
+        run_js(THREAD_TOP)
+        pause(0.3)
+        now = int(float(run_js(THREAD_READY) or 0))
+        if now > count:
+            count, same = now, 0
+        elif now == count:
+            same += 1
+            if same >= 3:
+                break
     mark("conversation open: %d answers" % count)
     read, threads = [], None
     for turn in range(count):
