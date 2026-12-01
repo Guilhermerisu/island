@@ -117,6 +117,13 @@ def fetch(src, limit):
     return data if 60 <= len(data) <= limit else None
 
 
+def site_icon(source):
+    """A site's icon at 64px (Google's favicon service), by its domain (see
+    site_domain); "" without one."""
+    domain = site_domain(source)
+    return "https://www.google.com/s2/favicons?domain=%s&sz=64" % urllib.parse.quote(domain) if domain else ""
+
+
 def site_domain(source):
     """A source's domain, when the extraction has it (its link, or a name
     that is one), else ""."""
@@ -255,6 +262,9 @@ def save_answer(result, folder):
             wanted += [(team.get("crest"), ICON_MAX) for team in block.get("teams") or []]
         elif block.get("kind") == "photos":
             wanted += [(src, PICTURE_MAX) for src in block.get("photos") or []]
+        elif block.get("kind") == "site":
+            block["icon"] = site_icon({"link": block.get("href"), "site": block.get("url")})
+            wanted.append((block["icon"], ICON_MAX))
         elif block.get("kind") == "weather":
             wanted += [(block.get("scene"), PICTURE_MAX), (block.get("icon"), ICON_MAX)]
             wanted += [(row.get("icon"), ICON_MAX) for row in (block.get("hours") or []) + (block.get("days") or [])]
@@ -340,11 +350,8 @@ def save_answer(result, folder):
     sources = result.get("sources", [])
 
     def sharp_icon(source):
-        domain = site_domain(source)
-        if not domain:
-            return None
-        url = "https://www.google.com/s2/favicons?domain=%s&sz=64" % urllib.parse.quote(domain)
-        data = fetch(url, ICON_MAX)
+        url = site_icon(source)
+        data = fetch(url, ICON_MAX) if url else None
         return (url, data) if data else None
 
     with ThreadPoolExecutor(max_workers=8) as pool:

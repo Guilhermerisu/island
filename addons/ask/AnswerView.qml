@@ -876,6 +876,7 @@ Item {
       else if (/^(text|quote|math)$/.test(k)) out.push(linked(b))
       else if (k === "code") { out.push(""); out.push(b.text); out.push("") }
       else if (k === "table") (b.rows || []).forEach(function(r) { out.push(r.join("\t")) })
+      else if (k === "site") out.push(b.title + " (" + b.href + ")")
       // (The conditions now, then the week: "Mon: Cloudy, 26°/19°".)
       else if (k === "weather") {
         out.push(b.text)
@@ -2131,7 +2132,7 @@ Item {
             // one line of text, rich (bold, italics) when it has any.
             Item {
               id: textHolder
-              visible: !/^(table|image|code|products|places|map|generated|making|quiz|choices|file|video|chart|match|weather|graph|asked|photos|links|sources|notice)$/.test(block.kind)
+              visible: !/^(table|image|code|products|places|map|generated|making|quiz|choices|file|video|chart|match|weather|site|graph|asked|photos|links|sources|notice)$/.test(block.kind)
               width: parent.width
               height: visible ? blockText.implicitHeight : 0
               // A quote's bar.
@@ -2383,7 +2384,7 @@ Item {
               id: card
               readonly property var kinds: ({ code: codeCard, table: tableCard, places: placeCards, map: mapBlock,
                                               products: productShelf, quiz: quizBlock, choices: choiceBlock, file: fileCard,
-                                              video: videoCard, chart: chartBlock, match: matchCard, weather: weatherCard,
+                                              video: videoCard, chart: chartBlock, match: matchCard, weather: weatherCard, site: siteCard,
                                               graph: graphBlock })
               width: parent.width
               sourceComponent: kinds[block.kind] || null
@@ -2406,6 +2407,7 @@ Item {
             Component { id: chartBlock; ChartBlock { answer: answerView; block: card.parent } }
             Component { id: matchCard; MatchCard { answer: answerView; block: card.parent } }
             Component { id: weatherCard; WeatherCard { answer: answerView; block: card.parent } }
+            Component { id: siteCard; SiteCard { answer: answerView; block: card.parent } }
             Component { id: graphBlock; GraphBlock { answer: answerView; block: card.parent } }
             // A file Google's making (or the island fetching, for its
             // preview): a pill where its card will be.

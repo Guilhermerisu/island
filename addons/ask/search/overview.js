@@ -21,6 +21,8 @@
 //        | video (href, title, img, duration, details: [line])
 //        | places (items: name, rating, reviews, category, info, note, img,
 //                  photos, directions, site, phone, phoneLabel)
+//        | site (a web result: title, site, url, snippet, href, icon,
+//                sublinks: [title, snippet, href])
 //        | weather (label, place, temp, low (a day's), icon, condition, feels, scene,
 //                   hours: [time, rain, temp, condition, icon],
 //                   days: [day, high, low, condition, icon, on], source)
@@ -191,7 +193,38 @@
     }
   }
 
-  // --- Places: a card each, found by its directions link -----------------------
+  // --- A site's card (a name asked: "Spotify") ---------------------------------
+  // A web result as Google shows it: its title's link (a link of its own,
+  // labelled, over the card), named by "About this result" (which points at
+  // it); the site's name and address, its title, its snippet, and its
+  // sitelinks (each a link: its title, then its line).
+  const siteCards = new Map();
+  for (const about of panel.querySelectorAll("button[aria-describedby]")) {
+    const link = document.getElementById(about.getAttribute("aria-describedby"));
+    if (!link || link.tagName !== "A" || !/^https?:\/\//.test(link.getAttribute("href") || "") || !panel.contains(link)) continue;
+    const card = link.parentElement;
+    if (!card || !card.contains(about) || siteCards.has(card)) continue;
+    // (Its name · address: the line with the "·" between them.)
+    const nameLine = [...card.querySelectorAll("div")].find(d => [...d.children].length === 3 && d.children[1].textContent.trim() === "·");
+    const site = nameLine ? nameLine.children[0].textContent.trim() : "";
+    const url = nameLine ? nameLine.children[2].textContent.trim() : "";
+    const sublinks = [...card.querySelectorAll("a[href]")].filter(a => a !== link).map(a => {
+      const parts = [...a.querySelectorAll("span")].filter(x => !x.closest("[aria-hidden=true]")).map(x => x.textContent.replace(/\s+/g, " ").trim()).filter(Boolean);
+      return { title: parts[0] || "", snippet: parts[1] || "", href: abs(a.getAttribute("href")) };
+    }).filter(x => x.title);
+    const firstSub = card.querySelector("a[href]:not([aria-label])");
+    // Its title (hidden from screen readers: the link's label says it) and
+    // its snippet, the two blocks after the name line, before the sitelinks.
+    const between = [...card.querySelectorAll("div")].filter(d => d.childElementCount <= 1 && !d.querySelector("a, button, svg")
+      && !(nameLine && (nameLine.contains(d) || d.contains(nameLine))) && !(firstSub && (firstSub.compareDocumentPosition(d) & Node.DOCUMENT_POSITION_FOLLOWING || firstSub.contains(d)))
+      && d.textContent.trim()).map(d => d.textContent.replace(/\s+/g, " ").trim());
+    const title = (link.getAttribute("aria-label") || between[0] || "").trim();
+    const snippet = between.find(t => t !== title && !title.startsWith(t.replace(/\s*\.\.\.$/, ""))) || "";
+    siteCards.set(card, { kind: "site", title, site, url, snippet, href: abs(link.getAttribute("href")), icon: "",
+      sublinks, text: [title, url].filter(Boolean).join(" — ") });
+  }
+
+  // --- Places: a card each, found by its directions link or its stars ---------
   // Its card: the widest box around the link holding no other place's, never
   // past the place itself (a place's box is short and holds no list, table,
   // carousel or map: with a single place, the box with just one directions
@@ -909,6 +942,7 @@
     if (chartRoots.has(n)) { push(readChart(n)); return }
     if (matchRoots.has(n)) { push(matchRoots.get(n)); return }
     if (weatherRoots.has(n)) { push(weatherRoots.get(n)); return }
+    if (siteCards.has(n)) { push(siteCards.get(n)); return }
     // A row of pictures in the answer's words (a list's players, say):
     // a carousel of its own, there.
     const row = galleryPictures(n);
