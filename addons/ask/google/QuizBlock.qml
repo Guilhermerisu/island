@@ -253,21 +253,19 @@ Column {
       // Pieces added as questions come (each growing in), never the bar
       // rebuilt.
       model: ListModel { id: pieces }
-      add: Transition {
-        ParallelAnimation {
-          NumberAnimation { property: "opacity"; from: 0; to: 1; duration: quiz.theme.motionDuration("morph"); easing.type: Easing.OutCubic }
-          NumberAnimation { property: "scale"; from: 0.4; to: 1; duration: quiz.theme.motionDuration("morph"); easing.type: Easing.OutCubic }
-        }
-      }
-      // (A piece still growing in when the next comes is grown the rest of
-      // the way as it moves, never left part-grown.)
-      displaced: Transition {
-        NumberAnimation { property: "x"; duration: quiz.theme.motionDuration("morph"); easing.type: Easing.OutCubic }
-        NumberAnimation { properties: "opacity,scale"; to: 1; duration: quiz.theme.motionDuration("morph"); easing.type: Easing.OutCubic }
-      }
+      displaced: Transition { NumberAnimation { property: "x"; duration: quiz.theme.motionDuration("morph"); easing.type: Easing.OutCubic } }
       delegate: Item {
           id: segment
           required property int index
+          // Growing in as it's added: its own animation (a view's add
+          // transition is cut short by the next piece, leaving a sliver).
+          opacity: 0
+          scale: 0.4
+          ParallelAnimation {
+            running: true
+            NumberAnimation { target: segment; property: "opacity"; to: 1; duration: quiz.theme.motionDuration("morph"); easing.type: Easing.OutCubic }
+            NumberAnimation { target: segment; property: "scale"; to: 1; duration: quiz.theme.motionDuration("morph"); easing.type: Easing.OutCubic }
+          }
           readonly property int pick: quiz.picks[index] !== undefined ? quiz.picks[index] : -1
           readonly property bool ready: index < quiz.questions.length
           readonly property bool current: index === quiz.at && !quiz.finished
