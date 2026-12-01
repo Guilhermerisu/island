@@ -65,8 +65,90 @@ Item {
 
   readonly property real volume: Pipewire.defaultAudioSink && Pipewire.defaultAudioSink.audio
     ? Pipewire.defaultAudioSink.audio.volume : -1
+  // How far the volume can go: 150% with overdrive allowed in Settings,
+  // otherwise the usual 100%.
+  readonly property real volumeMax: settings.volumeBoost ? 1.5 : 1
   readonly property bool muted: !!(Pipewire.defaultAudioSink && Pipewire.defaultAudioSink.audio
     && Pipewire.defaultAudioSink.audio.muted)
+
+  // While overdrive is on, the volume keys are bound to the island (see
+  // companion/bindings.sh `volume`) and land here, so they follow the same
+  // 150% ceiling and 100% detent as the slider and wheel. With it off they
+  // stay on Omarchy's own binding.
+  readonly property bool volumeKeys: !!settings.volumeBoost
+  onVolumeKeysChanged: syncVolumeKeys()
+  property bool volumeKeysStale: false
+  Process {
+    id: volumeKeySync
+    onExited: if (root.volumeKeysStale) root.syncVolumeKeys()
+  }
+  function syncVolumeKeys() {
+    if (volumeKeySync.running) { volumeKeysStale = true; return }
+    volumeKeysStale = false
+    volumeKeySync.command = ["bash", companionSetup.companionDir + "/bindings.sh", "volume", volumeKeys ? "on" : "off"]
+    volumeKeySync.running = true
+  }
+
+  property double lastMuteKey: 0
+  function stepVolume(action) {
+    var sink = Pipewire.defaultAudioSink
+    if (!sink || !sink.audio) return ""
+    var audio = sink.audio
+    var target
+    if (action === "mute-toggle") {
+      // Some keyboards bounce the mute key; the stock script ignores a second
+      // toggle within 250ms too.
+      var now = Date.now()
+      if (now - lastMuteKey < 250) return String(Math.round(audio.volume * 100))
+      lastMuteKey = now
+      var nowMuted = !audio.muted
+      audio.muted = nowMuted
+      keyVolumeOsd(audio.volume, nowMuted, false)
+      return String(Math.round(audio.volume * 100))
+    }
+    var up
+    var amount
+    if (action === "raise") { up = true; amount = 0.05 }
+    else if (action === "lower") { up = false; amount = 0.05 }
+    else {
+      // The precise keys' "+1" / "-1" (see media.lua), one percent each.
+      var precise = /^([+-])([0-9]+)$/.exec(String(action))
+      if (!precise) return ""
+      up = precise[1] === "+"
+      amount = Number(precise[2]) / 100
+    }
+    var before = audio.volume
+    var wasMuted = audio.muted
+    var next = before + (up ? amount : -amount)
+    // Crossing 100% lands on it, so one more press moves on.
+    if (volumeMax > 1 && ((before < 1 && next > 1) || (before > 1 && next < 1)))
+      next = 1
+    // Raising stops at the setting's ceiling; lowering always comes back
+    // down, even from a volume a previous overdrive setting left behind.
+    target = up ? Math.min(volumeMax, next)
+      : Math.max(0, Math.min(Math.max(volumeMax, before), next))
+    audio.muted = false
+    audio.volume = target
+    // At the ceiling (or floor) nothing changes, so the sink watcher stays
+    // quiet; show the HUD anyway so the key doesn't look dead. Compared with
+    // the target, as PipeWire may not have applied the new volume yet.
+    keyVolumeOsd(target, false, !wasMuted && Math.abs(target - before) < 0.001)
+    return String(Math.round(target * 100))
+  }
+  // Feedback for a volume key. With the volume HUD on, the sink watcher shows
+  // a change and only an unchanged level needs a nudge; with it off, the key
+  // gets the OSD pill Omarchy's script would have sent.
+  // `muted` is passed in, as PipeWire may not have applied it yet either.
+  function keyVolumeOsd(level, muted, unchanged) {
+    if (settings.volumeHud) {
+      if (unchanged) showFeedback("", 1800, "volume")
+      return
+    }
+    var percent = Math.round(level * 100)
+    var silent = muted || percent === 0
+    showOsd(JSON.stringify({ icon: silent ? "volume-muted" : "volume-high", value: String(percent), max: "100" }))
+  }
+
   readonly property string wantedOutput: String(barConfig.output || "DP-1")
   // The configured output is connected, so the island stays on it; otherwise
   // it follows the focused monitor.
@@ -244,16 +326,17 @@ Item {
   }
 
   // Auto-hide. The screensaver and fullscreen come live from Wayland and
-  // Quickshell's own tracking; only "floating" lives in Hyprland's client
-  // list, which Quickshell refetches on request. So while Hide on Tiling is
-  // on, a burst of window events asks for it once.
+  // Quickshell's own tracking; the window list and its floating state live in
+  // Hyprland's client list, which Quickshell refetches on request. So while
+  // Hide on Tiling or Hide with Windows is on, a burst of window events asks
+  // for it once.
   readonly property bool screensaverActive: ToplevelManager.toplevels.values
     .some(function(t) { return t.appId === "org.omarchy.screensaver" })
-  readonly property bool autoHideTiling: settings.autoHideTiling
-  onAutoHideTilingChanged: if (autoHideTiling) tilingRefreshTimer.restart()
+  readonly property bool watchesToplevels: settings.autoHideTiling || settings.autoHideMultipleWindows
+  onWatchesToplevelsChanged: if (watchesToplevels) tilingRefreshTimer.restart()
   Connections {
     target: Hyprland
-    enabled: root.autoHideTiling
+    enabled: root.watchesToplevels
     function onRawEvent(event) {
       var n = String((event && event.name) || "")
       if (["changefloatingmode", "openwindow", "closewindow", "movewindowv2"].indexOf(n) >= 0)
@@ -318,7 +401,8 @@ Item {
   onSinkReadyChanged: volumeFeedback()
   Component.onCompleted: {
     initialized = true
-    if (autoHideTiling) tilingRefreshTimer.restart()
+    if (watchesToplevels) tilingRefreshTimer.restart()
+    syncVolumeKeys()
   }
 
   // The media service handles the media keys and summons the stock OSD, which
@@ -519,6 +603,9 @@ Item {
       return root.view
     }
     function toggle(): string { return root.toggleView("controls") }
+    // The volume keys: the island's own step, so overdrive and the 100%
+    // detent apply (see companion/bindings.sh).
+    function volume(action: string): string { return root.stepVolume(action) }
     function themes(): string { return root.toggleView("themes") }
     function wallpapers(): string { return root.toggleView("wallpapers") }
     function apps(): string { return root.toggleView("apps") }
@@ -610,10 +697,26 @@ Item {
           return false
         }
 
+        // More than one window on this workspace: the island steps aside so
+        // the windows keep the top edge, and slides back when the workspace is
+        // down to one window (or none).
+        readonly property int workspaceWindowCount: {
+          var ws = activeWorkspace
+          var tl = ws ? ws.toplevels.values : []
+          var count = 0
+          for (var i = 0; i < tl.length; i++) {
+            var ipc = tl[i].lastIpcObject
+            if (ipc && ipc.mapped !== false && !ipc.hidden) count++
+          }
+          return count
+        }
+        readonly property bool hasMultipleWindows: workspaceWindowCount > 1
+
         readonly property bool autoHideCondition: (
           (root.settings.autoHideFullscreen && hasFullscreen) ||
           hasScreensaver ||
-          (root.settings.autoHideTiling && hasTiled)
+          (root.settings.autoHideTiling && hasTiled) ||
+          (root.settings.autoHideMultipleWindows && hasMultipleWindows)
         )
 
         property bool edgeRevealed: false

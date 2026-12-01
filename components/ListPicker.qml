@@ -6,8 +6,9 @@ import QtQuick
 // and ←/→ move across while ↑/↓ move by rows; the selected cell gets a well
 // with the accent ring set just outside it, as the theme and wallpaper
 // pickers mark theirs.
-// Keyboard: type to search, ↑/↓ (or Tab, PageUp/PageDown) to move, Enter to
-// choose, Esc to close. Clicking a row chooses it.
+// Keyboard: type to search, ↑/↓ (or Tab, PageUp/PageDown) to move, Ctrl+N /
+// Ctrl+P for the next / previous row or cell, Enter to choose, Esc to close.
+// Clicking a row chooses it.
 //
 // The owner filters: bind `items` to a list computed from `query`. Rows are
 // drawn by `row`, a component whose root declares `property var entry` and
@@ -132,7 +133,11 @@ Item {
     onKeyPressed: function(event) {
       picker.keyFilter(event)
       if (event.accepted) return
-      if (picker.grid && event.key === Qt.Key_Right) {
+      if (event.modifiers & Qt.ControlModifier && event.key === Qt.Key_N) {
+        picker.move(1); event.accepted = true
+      } else if (event.modifiers & Qt.ControlModifier && event.key === Qt.Key_P) {
+        picker.move(-1); event.accepted = true
+      } else if (picker.grid && event.key === Qt.Key_Right) {
         picker.move(1); event.accepted = true
       } else if (picker.grid && event.key === Qt.Key_Left) {
         picker.move(-1); event.accepted = true

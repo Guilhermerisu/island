@@ -99,6 +99,12 @@ JsonAdapter {
   property bool hideOnRightClick: true
   property bool autoHideFullscreen: false
   property bool autoHideTiling: false
+  // Hide while the current workspace has more than one window.
+  property bool autoHideMultipleWindows: false
+  // Let the volume slider, scroll wheel and volume keys go past 100%, to
+  // 150%. The keys only go through the island while this is on (see
+  // companion/bindings.sh `volume`).
+  property bool volumeBoost: false
   property bool menuApps: false
   // Addon id → enabled, and addon id → its options (see addons/Addons.qml).
   property var addons: ({})

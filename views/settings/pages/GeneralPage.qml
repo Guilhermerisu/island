@@ -123,6 +123,19 @@ ColumnLayout {
     }
     SettingsRow {
       view: page.view
+      icon: "󰖯"
+      iconTint: page.system.indigo
+      label: "Hide when more than one window is open"
+      detail: "Slides away while the workspace has two or more windows"
+      keywords: "autohide auto-hide multiple windows"
+      SettingsSwitch {
+        view: page.view
+        checked: !!page.settings.autoHideMultipleWindows
+        onToggled: function(on) { page.settings.autoHideMultipleWindows = on }
+      }
+    }
+    SettingsRow {
+      view: page.view
       icon: "󰹑"
       iconTint: page.system.cyan
       label: "Keep windows below the island"
@@ -133,6 +146,25 @@ ColumnLayout {
         view: page.view
         checked: page.settings.reserveSpace
         onToggled: function(on) { page.settings.reserveSpace = on }
+      }
+    }
+  }
+
+  SettingsGroup {
+    view: page.view
+    title: "Sound"
+    SettingsRow {
+      view: page.view
+      icon: "󰕾"
+      iconTint: page.system.red
+      label: "Allow volume above 100%"
+      detail: "The slider, scroll wheel and volume keys reach 150%"
+      keywords: "volume boost overdrive loud louder 150 percent audio"
+      last: true
+      SettingsSwitch {
+        view: page.view
+        checked: !!page.settings.volumeBoost
+        onToggled: function(on) { page.settings.volumeBoost = on }
       }
     }
   }
