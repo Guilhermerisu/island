@@ -11,6 +11,9 @@ Item {
   property bool above: false
   property bool shown: false
   property var theme: null
+  // Its right edge on the button's (for a button at the window's right
+  // edge, where a centred bubble would run past what's drawn).
+  property bool alignEnd: false
   // Wraps longer text at this width (0: one line, however long).
   property int maxWidth: 0
   // Whether the pointer is on the button. A MouseArea's containsMouse goes
@@ -57,8 +60,8 @@ Item {
     // Centered on the button, kept on screen.
     function place() {
       if (!tip.overlay) return
-      var p = tip.mapToItem(tip.overlay, tip.width / 2, tip.above ? 0 : tip.height)
-      x = Math.max(4, Math.min(tip.overlay.width - width - 4, p.x - width / 2))
+      var p = tip.mapToItem(tip.overlay, tip.alignEnd ? tip.width : tip.width / 2, tip.above ? 0 : tip.height)
+      x = Math.max(4, Math.min(tip.overlay.width - width - 4, tip.alignEnd ? p.x - width : p.x - width / 2))
       y = tip.above ? p.y - height - 6 : p.y + 6
     }
     Text {

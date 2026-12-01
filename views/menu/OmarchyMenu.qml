@@ -15,6 +15,9 @@ import "file:///usr/share/omarchy/shell/services/AppSearch.js" as AppSearch
 // everything under it, showing where each result lives.
 ListPicker {
   id: menu
+  // Its search takes pictures pasted in, for Ask (when it asks from here).
+  takesImages: activeMenu === "root" && host.addons.isEnabled("ask") && !!host.addons.option("ask", "menuSearch")
+    && !!host.addons.root("ask") && host.addons.root("ask").takesPictures
   placeholder: activeMenu === "root"
     ? (host.addons.option("ask", "menuSearch") ? ["Search"].concat(host.addons.launcherHints).join(" or ") : "Search")
     : MenuModel.pathFor(items_, activeMenu)
@@ -357,11 +360,21 @@ ListPicker {
         color: menuRow.isAddon && menuRow.entry.tile ? menuRow.entry.tile : menu.host.theme.fill("subtle")
         Text {
           anchors.centerIn: parent
-          visible: menuRow.isAddon
+          visible: menuRow.isAddon && !menuRow.entry.icon
           text: menuRow.isAddon ? String(menuRow.entry.glyph || "") : ""
           color: (menuRow.entry && menuRow.entry.ink) || "#ffffff"
           font.family: menu.host.theme.fontFamily
           font.pixelSize: menu.host.theme.px(15)
+        }
+        // An addon row's own picture (a logo), in place of its glyph.
+        Image {
+          anchors.centerIn: parent
+          visible: menuRow.isAddon && !!menuRow.entry.icon
+          width: 20; height: 20
+          source: menuRow.isAddon && menuRow.entry.icon ? menuRow.entry.icon : ""
+          sourceSize.width: 48
+          sourceSize.height: 48
+          fillMode: Image.PreserveAspectFit
         }
       }
       Image {

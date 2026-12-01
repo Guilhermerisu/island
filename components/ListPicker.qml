@@ -30,6 +30,8 @@ Item {
   property bool sideVisible: true
   readonly property bool showSide: !!side && sideVisible
   property string placeholder: "Search"
+  // Its search takes pictures pasted in (see SearchField).
+  property bool takesImages: false
   property string emptyText: "Nothing matches"
   property int rowHeight: 50
   // Between a list row's edges and what it draws.
@@ -130,6 +132,7 @@ Item {
     anchors.right: parent.right
     anchors.top: parent.top
     placeholder: picker.placeholder
+    takesImages: picker.takesImages
     onKeyPressed: function(event) {
       picker.keyFilter(event)
       if (event.accepted) return

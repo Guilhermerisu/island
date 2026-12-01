@@ -23,6 +23,9 @@ Item {
   property var pluginRegistry: null
   property var barWidgetRegistry: null
   property var barConfig: ({})
+  // Pictures pasted into the search (files, 10 at most), for the question
+  // asked with them (see SearchField's takesImages, Ask).
+  property var searchImages: []
   property string omarchyPath: ""
 
   // The resting island's pills, highest first: a screen recording, an
@@ -358,6 +361,9 @@ Item {
 
   onViewChanged: {
     if (view === "rest" && updateAnnouncePending) Qt.callLater(announceUpdate)
+    // Closed: pictures pasted into the search go (an asked question took
+    // its own already).
+    if (view === "rest") searchImages = []
     surfaceContentReady = false
     switchingSurface = surfaceOpenFor(previousView) && surfaceOpenFor(view)
     previousView = view
@@ -567,7 +573,21 @@ Item {
   property var trayMenuFor: null
   readonly property string hoverMode: settings.hoverStyle || "none"
 
+  // Held where it is (a view waiting on something outside the island: Ask's
+  // file chooser): no keybinding or command moves it meanwhile.
+  property bool viewHeld: false
+  // A command run where the user sees it (an install: sudo asks for the
+  // password there): the island's terminal, Omarchy's floating one (its
+  // logo, then Done or Failed); without it, the user's default terminal,
+  // kept open at the end till Enter.
+  function runInTerminal(command) {
+    Quickshell.execDetached(["sh", "-c",
+      'if command -v omarchy-launch-floating-terminal-with-presentation >/dev/null; then '
+      + 'exec omarchy-launch-floating-terminal-with-presentation "$1"; fi; '
+      + 'exec xdg-terminal-exec -e bash -c "$1; echo; read -rp \\"Press Enter to close\\""', "sh", command])
+  }
   function toggleView(name) {
+    if (viewHeld) return view
     view = view === name ? "rest" : name
     return view
   }
@@ -576,11 +596,12 @@ Item {
     target: "guilhermerisu.island"
     function show(name: string): string {
       // A view that isn't there (a disabled addon's) leaves the island alone.
-      if (!root.surfaceOpenFor(name)) return root.view
+      if (!root.surfaceOpenFor(name) || root.viewHeld) return root.view
       if (name === "menu") root.menuRoute = "root"
       return root.toggleView(name)
     }
     function openMenu(route: string): string {
+      if (root.viewHeld) return root.view
       root.menuRoute = String(route || "root")
       root.view = "menu"
       return root.view
@@ -588,6 +609,7 @@ Item {
     // An addon's pane in Settings (System Stats, Agents, Displays); again, while it's
     // showing, closes Settings (see SettingsView).
     function addonSettings(id: string): string {
+      if (root.viewHeld) return root.view
       var addon = root.addons.root(id)
       var pages = addon ? addon.settingsPages || [] : []
       if (!pages.length) return root.view
@@ -598,6 +620,7 @@ Item {
     }
     // Settings at one of its panes, by name ("Appearance", "Notifications").
     function settings(page: string): string {
+      if (root.viewHeld) return root.view
       if (root.view === "settings") root.settingsPage = page
       else root.openSettings(page)
       return root.view
@@ -610,10 +633,17 @@ Item {
     function wallpapers(): string { return root.toggleView("wallpapers") }
     function apps(): string { return root.toggleView("apps") }
     function power(): string { return root.toggleView("power") }
-    // Ask AI's, while that addon is enabled (see addons/ask).
+    // Ask AI's, while that addon is enabled (see addons/ask): its answer
+    // shown, sent to the background, or Google's hub (see AskAddon's
+    // toggleAnswer).
+    function answer(): string {
+      var ask = root.addons.root("ask")
+      if (ask && !root.viewHeld) ask.toggleAnswer()
+      return root.view
+    }
     function ask(question: string): string {
       var ask = root.addons.root("ask")
-      if (ask) ask.ask(question)
+      if (ask && !root.viewHeld) ask.ask(question)
       return root.view
     }
     // From services/update.sh, when the update couldn't go ahead.
@@ -627,10 +657,12 @@ Item {
       return "installing"
     }
     function showHistory(): string {
+      if (root.viewHeld) return root.view
       root.view = "controls"
       return root.view
     }
     function close(): string {
+      if (root.viewHeld) return root.view
       root.view = "rest"
       return "rest"
     }
@@ -770,11 +802,14 @@ Item {
           }
         }
 
-        // Only the island takes input, except while a view is open: then the
-        // whole screen does, so outsideArea can close it. While the island can
+        // Only the island takes input, except while a view is open (one that
+        // closes on a click outside, see Surface): then the whole screen
+        // does, so outsideArea can close it. While the island can
         // auto-hide, revealStrip takes hover input at the edge to slide it back.
+        readonly property bool outsideCloses: root.closesOnOutsideClick
+          && !(island.activeSurface && !island.activeSurface.closesOnOutsideClick)
         mask: Region {
-          item: root.closesOnOutsideClick ? outsideArea : window.islandHidden ? null : island
+          item: window.outsideCloses ? outsideArea : window.islandHidden ? null : island
           regions: [
             Region { item: window.clickRevealArmed ? clickRevealStrip : null },
             Region { item: window.revealArmed ? revealStrip : null },
@@ -786,7 +821,7 @@ Item {
         MouseArea {
           id: outsideArea
           anchors.fill: parent
-          enabled: root.closesOnOutsideClick
+          enabled: window.outsideCloses
           acceptedButtons: Qt.AllButtons
           // Clicks on the island's blank space fall through to here too.
           onPressed: function(mouse) {
@@ -863,6 +898,16 @@ Item {
           anchors.fill: parent
           // Under the island, so the capsules can start tucked beneath it.
           z: -1
+        }
+
+        // An addon's work in the background, as a ring round the island
+        // (under it: only the rim shows); only on the island at rest (a live
+        // activity, a notification), not on an open view.
+        IslandHalo {
+          theme: root.theme
+          shape: island
+          phase: root.addons.halo && !root.surfaceOpen ? root.addons.halo.halo : ""
+          tones: root.addons.halo ? root.addons.halo.haloTones : []
         }
 
         NotchEar { shape: island }
@@ -1047,7 +1092,9 @@ Item {
             widthSpring.target = targetWidth
           }
           onTargetHeightChanged: {
-            heightSpring.bounce = targetHeight > heightSpring.value && !root.switchingSurface ? root.theme.morphBounce : shrugs ? root.theme.shrugBounce : 0
+            // (A calm view, open, changing its own height: a lighter swing.)
+            var calm = activeSurface && activeSurface.calm && root.surfaceOpen && heightSpring.value > 120
+            heightSpring.bounce = targetHeight > heightSpring.value && !root.switchingSurface ? (calm ? root.theme.morphBounce / 4 : root.theme.morphBounce) : shrugs ? root.theme.shrugBounce : 0
             if (targetHeight > heightSpring.value) { if (!heightLag.running) heightLag.start(); return }
             heightLag.stop()
             heightSpring.target = targetHeight
@@ -1074,8 +1121,14 @@ Item {
             onPressed: squishHold.restart()
             onClicked: function(mouse) {
               feedbackTimer.stop()
-              if (island.activePill) island.activePill.clicked(mouse)
-              else if (root.view === "rest" && root.setup.needsSetup) root.setup.pillClicked()
+              // Something in the background ringing the island: shown by a
+              // click on the clock (in place of the control center), the
+              // clock alone or in a live activity's middle; the rest of a
+              // live activity keeps its own click. (Setup, still to do,
+              // keeps its pill's click first.)
+              if (root.view === "rest" && root.setup.needsSetup && !island.activePill) root.setup.pillClicked()
+              else if (root.addons.halo && root.view === "rest" && island.onClock(mouse)) root.addons.halo.haloClicked()
+              else if (island.activePill) island.activePill.clicked(mouse)
               else root.view = "controls"
             }
           }
@@ -1109,6 +1162,16 @@ Item {
           }
 
           IslandLabel { id: clockLabel; host: root; pill: island.activePill; anchors.centerIn: parent }
+          // Whether a click (in the island) is on the clock: the island
+          // showing it (alone, or in a live activity's middle), within a
+          // little of it.
+          function onClock(mouse) {
+            if (!island.activePill) return true
+            if (!island.activePill.keepsClock) return false
+            if (!clockLabel.visible || clockLabel.opacity < 0.5) return false
+            var p = clockLabel.mapFromItem(island, mouse.x, mouse.y)
+            return p.x >= -12 && p.x <= clockLabel.width + 12
+          }
           TextMetrics { id: clockMetrics; font: clockLabel.font; text: root.clockStacked ? root.clockWidestText : root.clockText }
 
           Views { id: views; host: root; anchors.fill: parent }

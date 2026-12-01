@@ -13,9 +13,15 @@ Item {
   // Each addon: id, name, icon (and its color, and optionally iconLayers drawn
   // in its place, see PaneIcon), description, whether it starts enabled, its
   // root file (relative to this folder), and its options
-  // ({ key, label, detail, type: "switch" | "popup" | "segmented" | "text",
-  // default, choices, placeholder, icon (a text field's leading glyph) }).
-  // `describedWith` ({ key, text }) shows that option in the description
+  // ({ key, label, detail, type: "switch" | "popup" | "segmented" | "text"
+  // | "button", default, choices, placeholder, icon (a text field's leading
+  // glyph) }). A button's label and press are the addon's own (its
+  // buttonLabel(key) and buttonPressed(key)).
+  // A popup option with `confirm`: a pick waits for Apply (see AddonsPage's
+  // pending), which the addon can hold off, saying why (its
+  // optionBlocked(key, value): "" when it can take it).
+  // `shortcutsWith` (a "with" choice): its shortcuts shown in Settings only
+  // with that one picked. `describedWith` ({ key, text }) shows that option in the description
   // once it's set, `text`'s %1 standing for its value. Its views' keybindings are tagged with its id in
   // companion/bindings.sh. `zone` offers the addon as a zone of the control
   // center (what it shows is the addon's own first view or Settings page, or
@@ -159,6 +165,8 @@ Item {
       ] },
     { id: "ask", name: "Ask AI", icon: "󰚩", color: "#000000", default: true, source: "ask/AskAddon.qml",
       searchAliases: ["ask ai"],
+      // Its keybinding opens Google's hub: shown with Google only.
+      shortcutsWith: "google",
       // Siri's: a glass sphere on black, with a ribbon of light across it,
       // white in the middle and tinted orange and blue at its edges.
       iconLayers: [
@@ -174,8 +182,9 @@ Item {
       ],
       description: "Answers questions from the app launcher on the island",
       options: [
-        { key: "with", label: "Ask with", detail: "Uses the command-line tool you're signed in to", type: "popup", default: "claude",
-          choices: [{ label: "Claude", value: "claude" }, { label: "Codex", value: "codex" }, { label: "Gemini", value: "gemini" }] },
+        { key: "with", label: "Ask with", detail: "Google needs nothing; the AIs use the tool you're signed in to", type: "popup", default: "google", confirm: true,
+          choices: [{ label: "Google (AI Overview)", value: "google" }, { label: "Claude", value: "claude" }, { label: "Codex", value: "codex" }, { label: "Gemini", value: "gemini" }] },
+        { key: "webkit", label: "WebKit", detail: "Google's answers are read in WebKitGTK, which isn't installed", type: "button", visibleWith: "google" },
         { key: "geminiModel", label: "Gemini model", detail: "Faster answers, or more reasoning", type: "popup", default: "gemini-3.8-flash-low", visibleWith: "gemini",
           choices: [
             { label: "Gemini 3.8 Flash Low (Fastest)", value: "gemini-3.8-flash-low" },
@@ -309,6 +318,25 @@ Item {
     }
   }
 
+  // Whether an option shows, when the addon decides (its optionShown(key)).
+  function optionShown(id, key) {
+    var own = root(id)
+    return own && own.optionShown ? own.optionShown(key) : true
+  }
+  // Why a choice can't be applied yet, or "" (see `confirm`).
+  function optionBlocked(id, key, value) {
+    var own = root(id)
+    return own && own.optionBlocked ? own.optionBlocked(key, value) : ""
+  }
+  // A "button" option's label, and its press, both the addon's own.
+  function buttonLabel(id, key) {
+    var own = root(id)
+    return own && own.buttonLabel ? own.buttonLabel(key) : ""
+  }
+  function pressButton(id, key) {
+    var own = root(id)
+    if (own && own.buttonPressed) own.buttonPressed(key)
+  }
   // An enabled addon's root by id, or null.
   function root(id) {
     for (var i = 0; i < loaded.length; i++) if (loaded[i].addon.id === id) return loaded[i]
@@ -370,6 +398,16 @@ Item {
 
   function searchResults(text, results, includeQuestions, includeAddons) {
     var query = text.trim().toLowerCase()
+    // Pictures pasted in: only the rows that ask about them (Ask's), typed
+    // words or not; nothing else would take pictures.
+    if (includeQuestions && (host.searchImages || []).length) {
+      var asking = []
+      for (var k = 0; k < loaded.length; k++) {
+        var picturesRow = loaded[k].launcherRow(text.trim())
+        if (picturesRow) asking.push(Object.assign({ addonRow: true }, picturesRow))
+      }
+      return asking
+    }
     if (!query) return results
     var rows = []
     if (includeAddons) {
@@ -410,6 +448,13 @@ Item {
       if (!first) first = loaded[i]
     }
     return first
+  }
+
+  // The addon whose background work rings the island (see Addon's `halo`),
+  // if any: the first in registry order.
+  readonly property var halo: {
+    for (var i = 0; i < loaded.length; i++) if (loaded[i].halo) return loaded[i]
+    return null
   }
 
   // Every enabled addon's views, and its control center tiles keyed

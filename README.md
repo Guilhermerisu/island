@@ -87,6 +87,20 @@ agent's window. It comes with the Agents addon's **Live Activity**.
 </details>
 
 <details>
+<summary><b>How does Ask answer with Google?</b></summary>
+<br>
+
+By default, Ask AI answers with Google's AI Mode: the answer is read from
+Google's page in a hidden web view (WebKitGTK, `webkit2gtk-4.1` and
+`python-gobject`; Settings → Addons → Ask AI installs them when they are
+missing) and drawn in the island, as a conversation you can go on with. No
+API key and no login are needed; sign in to a Google account from the
+answer's menu to make images and keep your conversations. Press
+<kbd>Super</kbd> + <kbd>Shift</kbd> + <kbd>A</kbd> to start one, or ask from
+the launcher. Claude, Codex and Gemini stay under "Ask with".
+</details>
+
+<details>
 <summary><b>Do my other Omarchy plugins still work?</b></summary>
 <br>
 

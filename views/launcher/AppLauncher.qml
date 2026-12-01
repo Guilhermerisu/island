@@ -15,6 +15,8 @@ import "file:///usr/share/omarchy/shell/services/AppSearch.js" as AppSearch
 // so or no app matches.
 ListPicker {
   id: launcher
+  // Its search takes pictures pasted in, for Ask.
+  takesImages: host.addons.isEnabled("ask") && !!host.addons.root("ask") && host.addons.root("ask").takesPictures
   // 42 px rows, 2 px apart, lit one at a time (the pointer moves the
   // selection).
   rowHeight: 42
@@ -63,11 +65,21 @@ ListPicker {
           : launcher.host.theme.fill("subtle")
         Text {
           anchors.centerIn: parent
-          visible: appRow.isAddon
+          visible: appRow.isAddon && !appRow.entry.icon
           text: appRow.isAddon ? appRow.entry.glyph || "" : ""
           color: appRow.isAddon && appRow.entry.ink ? appRow.entry.ink : launcher.host.theme.text
           font.family: "JetBrainsMono Nerd Font"
           font.pixelSize: launcher.host.theme.px(19)
+        }
+        // An addon row's own picture (a logo), in place of its glyph.
+        Image {
+          anchors.centerIn: parent
+          visible: appRow.isAddon && !!appRow.entry.icon
+          width: 20; height: 20
+          source: appRow.isAddon && appRow.entry.icon ? appRow.entry.icon : ""
+          sourceSize.width: 48
+          sourceSize.height: 48
+          fillMode: Image.PreserveAspectFit
         }
         Image {
           id: appIcon

@@ -10,11 +10,20 @@ Item {
   id: bar
   required property Flickable flickable
   property var theme: null
+  // Stays shown whenever there's more to see, instead of fading out.
+  property bool alwaysShown: false
+  // The thumb's width at rest and under the pointer, and its strength at rest.
+  property real restThickness: 6
+  property real engagedThickness: 9
+  property real restAlpha: 0.4
+  // No response to the pointer (no widening, no track): a quiet marker,
+  // for a small list in a menu.
+  property bool quiet: false
 
   readonly property bool needed: flickable.contentHeight > flickable.height + 1
   readonly property bool engaged: edgeHover.hovered || drag.pressed
   property bool awake: false
-  readonly property real thickness: engaged ? 9 : 6
+  readonly property real thickness: engaged ? engagedThickness : restThickness
   readonly property real ratio: Math.min(1, flickable.visibleArea.heightRatio)
   readonly property real track: height - 4
   readonly property real thumbLength: Math.max(28, track * ratio)
@@ -31,7 +40,7 @@ Item {
   anchors.fill: parent
   z: 100
   visible: needed && opacity > 0.01
-  opacity: needed && (awake || engaged) ? 1 : 0
+  opacity: needed && (alwaysShown || awake || engaged) ? 1 : 0
   Behavior on opacity {
     id: opacityMotion
     MotionAnimation { theme: bar.theme; pace: towards(opacityMotion.targetValue, bar.awake || bar.engaged ? "quick" : "standard"); curve: "fade" }
@@ -51,7 +60,7 @@ Item {
     anchors.bottom: parent.bottom
     anchors.right: parent.right
     width: 14
-    HoverHandler { id: edgeHover; enabled: bar.needed; onHoveredChanged: if (!hovered) bar.wake() }
+    HoverHandler { id: edgeHover; enabled: bar.needed && !bar.quiet; onHoveredChanged: if (!hovered) bar.wake() }
 
     // While engaged, a faint track behind the thumb, as macOS does.
     Rectangle {
@@ -72,14 +81,14 @@ Item {
       width: bar.thickness
       height: bar.thumbLength
       radius: width / 2
-      color: bar.theme ? bar.theme.withAlpha(bar.theme.text, bar.engaged ? 0.55 : 0.4) : "#888888"
+      color: bar.theme ? bar.theme.withAlpha(bar.theme.text, bar.engaged ? 0.55 : bar.restAlpha) : "#888888"
       Behavior on width { MotionAnimation { theme: bar.theme; pace: "quick" } }
     }
 
     MouseArea {
       id: drag
       anchors.fill: parent
-      enabled: bar.needed && bar.opacity > 0.5
+      enabled: bar.needed && bar.opacity > 0.5 && !bar.quiet
       preventStealing: true
       property real startY: 0
       property real startContentY: 0

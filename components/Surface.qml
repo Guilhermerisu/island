@@ -16,6 +16,9 @@ Item {
   required property string viewName
   // Island width while open; 0 sizes it to the view's implicit width.
   property int fixedWidth: 0
+  // Its height's own changes, while it's open (a box growing in it): the
+  // island follows without swinging past (see Island's heightSpring).
+  property bool calm: false
   // Space between the island's edge and the view, on every side.
   property int padding: 16
   property int maxHeight: 100000
@@ -23,6 +26,9 @@ Item {
   property int cornerRadius: 0
   // Whether the island takes the keyboard while this is open.
   property bool wantsKeyboard: true
+  // Whether a click outside the island closes this (off, the rest of the
+  // screen stays usable while it's open).
+  property bool closesOnOutsideClick: true
 
   default property alias content: holder.data
   readonly property Item view: holder.children.length ? holder.children[0] : null

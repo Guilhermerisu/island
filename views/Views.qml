@@ -259,6 +259,7 @@ Item {
       padding: own && own.surfacePadding !== undefined ? own.surfacePadding
         : modelData.padding === undefined ? 16 : modelData.padding
       cornerRadius: own && own.surfaceRadius !== undefined ? own.surfaceRadius : 0
+      calm: !!(own && own.surfaceCalm)
       Loader { anchors.fill: parent; sourceComponent: modelData.component }
     }
   }
