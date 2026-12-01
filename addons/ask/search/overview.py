@@ -329,6 +329,8 @@ def save_answer(result, folder):
         elif kind == "match":
             for team in block.get("teams") or []:
                 team["crest"] = picture(team.get("crest"), ICON_MAX)
+        elif kind == "site":
+            block["icon"] = picture(block.get("icon"), ICON_MAX)
         elif kind == "weather":
             block["scene"] = picture(block.get("scene"))
             block["icon"] = picture(block.get("icon"), ICON_MAX)
@@ -1816,10 +1818,12 @@ const sideList = async () => {
 
 
 # One of the account's conversations (its `id`), opened from the side bar's
-# list, on AI Mode's own page: there already (the bar shut or not), or
-# further down the list, scrolled to.
+# list, on AI Mode's own page, once the list is in: there already (the bar
+# shut or not), or further down the list, scrolled to.
 OPEN_THREAD = SIDE_LIST + r"""
 const find = () => [...document.querySelectorAll("[data-thread-id]")].find(e => e.getAttribute("data-thread-id") === id);
+// (The list comes in a moment after the page: waited for, 8s at most.)
+for (let t = 0; t < 80 && !document.querySelector("[data-thread-id]"); t++) await sleep(100);
 let row = find();
 if (!row) {
   const side = await sideList();
@@ -1971,11 +1975,13 @@ buttons[buttons.length - 1].click();
 for (let t = 0; t < 30; t++) { await sleep(100); if (!find()) return "deleted"; }
 return "still there";
 """
-# Its answers so far once they're all in (each marked complete), or 0.
+# Its answers so far once they're all in (each marked complete, the images
+# Google made in them loaded), or 0.
 THREAD_READY = """(() => {
   if (location.pathname.startsWith("/sorry")) return -1;
   const boxes = [...document.querySelectorAll('[data-subtree~="aimc"]')];
-  return boxes.length && boxes.every(b => b.getAttribute("data-complete") === "true") ? boxes.length : 0;
+  const made = [...document.querySelectorAll('[id^="aim-img-"]')].every(box => [...box.querySelectorAll("img")].some(i => i.naturalWidth > 0));
+  return boxes.length && made && boxes.every(b => b.getAttribute("data-complete") === "true") ? boxes.length : 0;
 })()"""
 # The conversation taken up to its start (Google brings its earlier answers
 # in as it's scrolled up to them): its first answer's scrolling box, and the

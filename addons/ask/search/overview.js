@@ -55,9 +55,16 @@
   // What was asked for an answer, in its message just before it (after the
   // answer before): the end its buttons' labels share ("Copy <it>", "Edit
   // <it>": any language).
+  // (Within the conversation's column only: the side bar's own buttons,
+  // "Open sidebar" and "Close sidebar", share an end too.)
+  const column = box => {
+    let c = box;
+    while (c.parentElement && c.parentElement !== document.body && !c.parentElement.querySelector("[data-thread-id]")) c = c.parentElement;
+    return c;
+  };
   const askedFor = box => {
-    const before = boxes[boxes.indexOf(box) - 1];
-    const labels = [...document.querySelectorAll("button[aria-label]")]
+    const before = boxes[boxes.indexOf(box) - 1], within = column(box);
+    const labels = [...within.querySelectorAll("button[aria-label]")]
       .filter(b => (box.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_PRECEDING) && !boxes.some(x => x.contains(b))
         && (!before || before.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING))
       .map(b => b.getAttribute("aria-label"));
@@ -1022,7 +1029,9 @@
              type: parts.length > 1 ? parts[parts.length - 1].toLowerCase() : "" });
       return;
     }
-    if (n.matches('a[href*="ai_overviews"]')) return;                       // "Learn more"
+    // Google's link to its help about its AI answers ("Learn more about AI
+    // Mode"): its line is Google's note about them, not the answer.
+    if (n.matches('a[href*="ai_overviews"], a[href*="support.google.com/websearch"]')) { if (cur) cur.note = true; return }
     if (isCite(n)) { if (cur) cur.cites.push(cite(n)); return }
     // A link in the words (a name Google links to its search, a site): its
     // words as ever, and the link kept beside them, for a copy (as
@@ -1224,7 +1233,7 @@
   // a link, which would read as a source further down).
   const CREDITS = /^(Map data|Dados do mapa|Datos del mapa|Kartendaten).*©|^©\s?\d{4}|^(Terms|Termos|Términos)$/i;
   const DISCLAIMER = /^(As imagens geradas (com|por) IA|AI-generated images|Las imágenes generadas (con|por) IA|(A|As respostas da) IA (pode|podem) (cometer|conter) erros|AI (responses )?(may|can) (include|contain|make) mistakes|(La IA|Las respuestas de (la )?IA) (puede|pueden) (cometer|contener) errores)/i;
-  for (let k = blocks.length - 1; k >= 0; k--) if (isText(blocks[k]) && (CREDITS.test(blocks[k].text) || DISCLAIMER.test(blocks[k].text))) blocks.splice(k, 1);
+  for (let k = blocks.length - 1; k >= 0; k--) if (isText(blocks[k]) && (blocks[k].note || CREDITS.test(blocks[k].text) || DISCLAIMER.test(blocks[k].text))) blocks.splice(k, 1);
   // Trailing UI words ("Ask about", "+5", "Show more").
   while (isText(blocks[blocks.length - 1]) && blocks[blocks.length - 1].text.length < 30 && !/[.!?:)]$/.test(blocks[blocks.length - 1].text)) blocks.pop();
 
