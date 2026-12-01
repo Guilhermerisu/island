@@ -44,16 +44,16 @@ Item {
     visible: opacity > 0.01
     enabled: false
     opacity: tip.shown ? 1 : 0
-    Behavior on opacity { MotionAnimation { theme: tip.theme; pace: tip.shown ? "fade" : "exit"; curve: "fade" } }
+    Behavior on opacity { id: opacityMotion; MotionAnimation { theme: tip.theme; pace: towards(opacityMotion.targetValue, tip.shown ? "fade" : "exit"); curve: "fade" } }
     scale: tip.shown ? 1 : 0.97
     transformOrigin: tip.above ? Item.Bottom : Item.Top
-    Behavior on scale { MotionAnimation { theme: tip.theme; pace: tip.shown ? "quick" : "exit" } }
+    Behavior on scale { id: scaleMotion; MotionAnimation { theme: tip.theme; pace: towards(scaleMotion.targetValue, tip.shown ? "quick" : "exit") } }
     width: label.width + 16
     height: label.height + 8
     radius: 6
-    color: tip.theme ? tip.theme.tile : "#2c2c2e"
+    color: tip.theme.well
     border.width: 1
-    border.color: tip.theme ? tip.theme.fill("raised") : Qt.rgba(1, 1, 1, 0.1)
+    border.color: tip.theme.hairline
     // Centered on the button, kept on screen.
     function place() {
       if (!tip.overlay) return
@@ -67,7 +67,7 @@ Item {
       text: tip.text
       width: tip.maxWidth > 0 ? Math.min(implicitWidth, tip.maxWidth) : implicitWidth
       wrapMode: tip.maxWidth > 0 ? Text.WrapAtWordBoundaryOrAnywhere : Text.NoWrap
-      color: tip.theme ? tip.theme.text : "#f2f2f7"
+      color: tip.theme.text
       font.family: tip.theme.textFontFamily
       font.letterSpacing: tip.theme.tracking(tip.theme.textFontFamily, tip.theme.size.callout)
       font.pixelSize: tip.theme.size.callout

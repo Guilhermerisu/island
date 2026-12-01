@@ -23,16 +23,25 @@ Item {
   property real fieldWidth: 200
   property string icon: ""
   property color iconTint: view.accent
-  readonly property real restHeight: detail !== "" || icon !== "" ? 52 : 44
-  readonly property real textLeft: 14 + indent + (icon !== "" ? 38 : 0)
+  // As SettingsRow: at least 48, 12 at the sides, a 24 icon 12 from the text.
+  readonly property real restHeight: Math.max(48, labelColumn.implicitHeight + 16)
+  readonly property real textLeft: 12 + indent + (icon !== "" ? 36 : 0)
+  readonly property real edgeMargin: 12
+  // An assigned shortcut shows its clear button only while the row is
+  // hovered (or the button has keyboard focus), as macOS's lists do.
+  readonly property bool clearable: !!entry.keys && entry.removable !== false && !recording && !asking
+  readonly property bool clearShown: clearable && (rowHover.hovered || clearButton.activeFocus)
+  property real clearReveal: clearShown ? 1 : 0
+  Behavior on clearReveal { MotionAnimation { theme: shortcutRow.view.host.theme; pace: "standard" } }
+  HoverHandler { id: rowHover }
   PaneIcon {
     visible: shortcutRow.icon !== ""
     view: shortcutRow.view
     flat: true
-    x: 14 + shortcutRow.indent
+    x: 12 + shortcutRow.indent
     y: (shortcutRow.restHeight - height) / 2
-    width: 26
-    height: 26
+    width: 24
+    height: 24
     glyph: shortcutRow.icon
     tint: shortcutRow.iconTint
   }
@@ -46,6 +55,7 @@ Item {
   clip: true
 
   Column {
+    id: labelColumn
     anchors.left: parent.left
     anchors.leftMargin: shortcutRow.textLeft
     anchors.right: keysField.left
@@ -58,8 +68,8 @@ Item {
       elide: Text.ElideRight
       color: shortcutRow.view.text
       font.family: shortcutRow.view.host.theme.textFontFamily
-      font.letterSpacing: shortcutRow.view.host.theme.tracking(shortcutRow.view.host.theme.textFontFamily, shortcutRow.view.detailFontSize)
-      font.pixelSize: shortcutRow.view.detailFontSize
+      font.letterSpacing: shortcutRow.view.host.theme.tracking(shortcutRow.view.host.theme.textFontFamily, shortcutRow.view.rowTitleFontSize)
+      font.pixelSize: shortcutRow.view.rowTitleFontSize
       font.weight: shortcutRow.detail !== "" ? Font.Medium : Font.Normal
     }
     Text {
@@ -76,7 +86,8 @@ Item {
   Rectangle {
     id: keysField
     anchors.right: parent.right
-    anchors.rightMargin: shortcutRow.boxed ? 14 : 10
+    // Slides left to make room for the clear button while the row is hovered.
+    anchors.rightMargin: shortcutRow.edgeMargin + (clearButton.width + 4) * shortcutRow.clearReveal
     y: (shortcutRow.restHeight - height) / 2
     readonly property bool caps: !shortcutRow.recording && shortcutRow.entry.keys !== ""
     width: shortcutRow.boxed ? shortcutRow.fieldWidth
@@ -84,11 +95,11 @@ Item {
     height: 28
     radius: 6
     scale: keysMouse.pressed ? 0.98 : 1
-    Behavior on scale { MotionAnimation { theme: shortcutRow.view.host.theme; pace: keysMouse.pressed ? "press" : "standard" } }
+    Behavior on scale { id: scaleMotion; MotionAnimation { theme: shortcutRow.view.host.theme; pace: towards(scaleMotion.targetValue, keysMouse.pressed ? "press" : "standard") } }
     // Cross-fades with Cancel and Replace while a conflict is asked about.
     opacity: shortcutRow.asking ? 0 : 1
     visible: opacity > 0.01
-    Behavior on opacity { MotionAnimation { theme: shortcutRow.view.host.theme; pace: shortcutRow.asking ? "exit" : "fade"; curve: "fade" } }
+    Behavior on opacity { id: opacityMotion; MotionAnimation { theme: shortcutRow.view.host.theme; pace: towards(opacityMotion.targetValue, shortcutRow.asking ? "exit" : "fade"); curve: "fade" } }
     color: shortcutRow.recording ? shortcutRow.view.host.theme.accentFill("soft")
       : shortcutRow.boxed ? shortcutRow.view.host.theme.fill(keysMouse.containsMouse ? "subtle" : "quiet")
       : keysMouse.containsMouse && !caps ? shortcutRow.view.well : shortcutRow.view.host.theme.withAlpha(shortcutRow.view.well, 0)
@@ -189,6 +200,26 @@ Item {
       onClicked: shortcutRow.recording ? shortcutRow.keybinds.stopRecording() : shortcutRow.keybinds.startRecording(shortcutRow.entry.id)
     }
   }
+  SettingsButton {
+    id: clearButton
+    view: shortcutRow.view
+    anchors.right: parent.right
+    anchors.rightMargin: shortcutRow.edgeMargin
+    y: (shortcutRow.restHeight - height) / 2
+    implicitWidth: implicitHeight
+    label: "×"
+    opacity: shortcutRow.clearReveal
+    visible: shortcutRow.clearable
+    // Only reachable by hovering the row, which reveals it, or by Tab.
+    onClicked: shortcutRow.keybinds.clearShortcut(shortcutRow.entry.id)
+    activeFocusOnTab: shortcutRow.clearable
+    Accessible.role: Accessible.Button
+    Accessible.name: "Remove Shortcut" + " · " + shortcutRow.entry.label
+    Accessible.onPressAction: if (shortcutRow.clearable) clicked()
+    Keys.onReturnPressed: clicked()
+    Keys.onSpacePressed: clicked()
+    Tooltip { theme: clearButton.view.host.theme; text: "Remove Shortcut" }
+  }
   Row {
     anchors.right: parent.right
     anchors.rightMargin: 10
@@ -196,7 +227,7 @@ Item {
     spacing: 6
     opacity: shortcutRow.asking ? 1 : 0
     visible: opacity > 0.01
-    Behavior on opacity { MotionAnimation { theme: shortcutRow.view.host.theme; pace: shortcutRow.asking ? "fade" : "exit"; curve: "fade" } }
+    Behavior on opacity { id: opacityMotion2; MotionAnimation { theme: shortcutRow.view.host.theme; pace: towards(opacityMotion2.targetValue, shortcutRow.asking ? "fade" : "exit"); curve: "fade" } }
     SettingsButton { view: shortcutRow.view; label: "Cancel"; onClicked: shortcutRow.keybinds.cancelPending() }
     SettingsButton { view: shortcutRow.view; label: "Replace"; primary: true; onClicked: shortcutRow.keybinds.applyPending() }
   }
@@ -206,7 +237,7 @@ Item {
     spacing: 5
     opacity: shortcutRow.asking ? 1 : 0
     visible: opacity > 0.01
-    Behavior on opacity { MotionAnimation { theme: shortcutRow.view.host.theme; pace: shortcutRow.asking ? "fade" : "exit"; curve: "fade" } }
+    Behavior on opacity { id: opacityMotion3; MotionAnimation { theme: shortcutRow.view.host.theme; pace: towards(opacityMotion3.targetValue, shortcutRow.asking ? "fade" : "exit"); curve: "fade" } }
     Text {
       text: "󰀪"
       color: "#febc2e"
@@ -224,7 +255,7 @@ Item {
   Rectangle {
     visible: !shortcutRow.last
     anchors.left: parent.left
-    anchors.leftMargin: shortcutRow.indent
+    anchors.leftMargin: shortcutRow.textLeft
     anchors.right: parent.right
     anchors.bottom: parent.bottom
     height: 1

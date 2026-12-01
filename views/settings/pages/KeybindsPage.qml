@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell.Io
 import "../controls"
+import "../../../components/KeyNames.js" as KeyNames
 
 // Settings → Keybinds: the island's shortcuts from companion/bindings.sh, and
 // recording new ones. Addons' shortcuts aren't listed here: they're set in
@@ -13,9 +14,10 @@ import "../controls"
 ColumnLayout {
   id: page
   required property var view
-  visible: view.currentPage === "Keybinds"
+  readonly property string settingsPageName: "Keybinds"
+  visible: view.currentPage === settingsPageName
   Layout.fillWidth: true
-  spacing: 20
+  spacing: page.view.groupSpacing
 
   // Loaded when the page (or Addons, which shows each addon's shortcuts)
   // opens; recording and a pending conflict end when it closes.
@@ -78,7 +80,8 @@ ColumnLayout {
       var command = "omarchy-shell shell toggle " + p.id
       var saved = shortcuts.filter(function(e) { return e.id === id })[0]
       var live = liveBindings.filter(function(b) { return b.command === command || b.command.indexOf(command + " ") === 0 })[0]
-      return { id: id, label: p.name, name: p.name, keys: saved ? saved.keys : live ? live.keys : "", command: command + " '{}'", addon: "@plugin" }
+      return { id: id, label: p.name, name: p.name, keys: saved ? saved.keys : live ? live.keys : "",
+        removable: !!saved, command: command + " '{}'", addon: "@plugin" }
     })
     shortcuts.forEach(function(e) {
       if (e.addon !== "@plugin" || e.keys === "" || plugins.some(function(p) { return "plugin:" + p.id === e.id })) return
@@ -124,6 +127,11 @@ ColumnLayout {
     })
     if (plugin && !known) shortcuts = shortcuts.concat([Object.assign({}, plugin, { keys: keys })])
     queueRun(plugin ? ["set", id, keys, plugin.name] : ["set", id, keys])
+  }
+  function clearShortcut(id) {
+    stopRecording()
+    cancelPending()
+    setShortcut(id, "")
   }
   function restoreDefaults() {
     stopRecording()
@@ -201,18 +209,7 @@ ColumnLayout {
     return names[k] || scanKeys[event.nativeScanCode] || ""
   }
 
-  function shortcutText(keys) {
-    if (!keys) return "None"
-    var names = {
-      SUPER: "Super", SHIFT: "Shift", CTRL: "Ctrl", ALT: "Alt",
-      ESCAPE: "Esc", RETURN: "Enter", BACKSPACE: "Backspace", PRIOR: "Page Up", NEXT: "Page Down",
-      COMMA: ",", PERIOD: ".", SLASH: "/", MINUS: "-", EQUAL: "=", GRAVE: "`", SEMICOLON: ";",
-      APOSTROPHE: "'", BRACKETLEFT: "[", BRACKETRIGHT: "]", BACKSLASH: "\\"
-    }
-    return keys.split(" + ").map(function(part) {
-      return names[part] || (part.length <= 3 ? part : part.charAt(0) + part.slice(1).toLowerCase())
-    }).join(" + ")
-  }
+  function shortcutText(keys) { return KeyNames.shortcut(keys) }
 
   // Each section's shortcuts share its tile colour; each has its own glyph.
   readonly property var shortcutSections: [
@@ -322,8 +319,7 @@ ColumnLayout {
       if (name === "ESCAPE" && mods.length === 0) { page.stopRecording(); return }
       if ((name === "BACKSPACE" || name === "DELETE") && mods.length === 0) {
         var id = page.recordingId
-        page.stopRecording()
-        page.setShortcut(id, "")
+        page.clearShortcut(id)
         return
       }
       if (mods.length === 0 && !/^F\d+$/.test(name)) { page.recordHint = "Add a Modifier"; return }

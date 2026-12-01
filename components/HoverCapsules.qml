@@ -9,8 +9,9 @@ import "../addons/weather"
 
 // Hovering the resting island splits what a bar shows into black capsules
 // beside it. Out from the island, the next event, tray apps with pending
-// Omarchy updates, workspaces and what's playing on the left; the weather, notifications,
-// and Bluetooth, network, sound and battery on the right. Each can be turned
+// Omarchy updates, plugins, workspaces and what's playing on the left; the
+// weather, notifications, and Bluetooth, network, sound and battery on the
+// right. Each can be turned
 // off in Settings, and one with nothing to show stays away. The connections,
 // sound and battery come from the control center's Controls, so both agree.
 Item {
@@ -38,7 +39,7 @@ Item {
   readonly property int traySize: 16
   readonly property int textSize: theme.px(13)
   readonly property color ink: capsules.host.theme.text
-  readonly property color faint: Qt.rgba(0.89, 0.90, 0.87, 0.4)
+  readonly property color faint: capsules.theme.withAlpha(capsules.ink, 0.45)
 
   Controls { id: controls; host: capsules.host }
   // The history is only read while it's on screen; the count needs it fresh.
@@ -82,6 +83,13 @@ Item {
     host.trayMenuFor = item
     host.view = "trayMenu"
   }
+
+  // --- Plugins: each one that opens and is on, from the Plugins addon ---
+  readonly property var pluginsAddon: host.addons.isEnabled("plugins") ? host.addons.root("plugins") : null
+  readonly property var pluginItems: settings.capsulePlugins && pluginsAddon
+    ? pluginsAddon.all.filter(function(entry) { return entry.openable && entry.enabled })
+    : []
+  readonly property bool showPlugins: pluginItems.length > 0
 
   // --- Workspaces ---
   readonly property bool showWorkspaces: settings.capsuleWorkspaces
@@ -160,6 +168,8 @@ Item {
     topLeftRadius: capsules.notch ? 0 : radius
     topRightRadius: capsules.notch ? 0 : radius
     color: capsules.theme.background
+    border.width: capsules.theme.isLight ? 1 : 0
+    border.color: capsules.theme.hairline
     opacity: Math.min(1, settled * 3)
     transform: [
       Scale {
@@ -214,7 +224,7 @@ Item {
     font.features: { "tnum": 1 }
   }
 
-  // ---------- Left: next event, tray apps and updates, workspaces, now playing ----------
+  // ---------- Left: next event, tray apps and updates, plugins, workspaces, now playing ----------
 
   Row {
     id: leftRow
@@ -295,10 +305,29 @@ Item {
     }
 
     Capsule {
+      id: pluginCapsule
+      present: capsules.showPlugins
+      side: -1
+      before: [eventCapsule, trayCapsule]
+      // A click opens the plugin, a right click the Plugins list.
+      Repeater {
+        model: capsules.pluginItems
+        delegate: Glyph {
+          required property var modelData
+          readonly property var icon: capsules.pluginsAddon.iconOf(modelData.id)
+          text: icon.text
+          font.family: icon.family || capsules.theme.fontFamily
+          onClicked: capsules.pluginsAddon.open(modelData)
+          onRightClicked: capsules.host.view = "plugins"
+        }
+      }
+    }
+
+    Capsule {
       id: workspaceCapsule
       present: capsules.showWorkspaces
       side: -1
-      before: [eventCapsule, trayCapsule]
+      before: [eventCapsule, trayCapsule, pluginCapsule]
       padding: 14
       // A number per workspace on a grey tile for the current one, faint
       // when empty.
@@ -316,12 +345,12 @@ Item {
             width: capsules.capsuleHeight - 16
             height: width
             radius: 8
-            color: current ? "#5c5c5e" : "transparent"
+            color: current ? capsules.theme.wellHover : "transparent"
             Behavior on color { MotionColorAnimation { theme: capsules.theme } }
             Label {
               anchors.horizontalCenter: parent.horizontalCenter
               text: tile.modelData
-              color: tile.current || tile.occupied ? "#ffffff" : capsules.faint
+              color: tile.current || tile.occupied ? capsules.ink : capsules.faint
             }
             MouseArea {
               anchors.fill: parent
@@ -337,7 +366,7 @@ Item {
       id: mediaCapsule
       present: capsules.showMedia
       side: -1
-      before: [eventCapsule, trayCapsule, workspaceCapsule]
+      before: [eventCapsule, trayCapsule, pluginCapsule, workspaceCapsule]
       padding: 8
       spacing: 8
       // Like macOS's Now Playing: the cover, the title over the artist, and
@@ -347,7 +376,7 @@ Item {
         width: capsules.capsuleHeight - 18
         height: width
         radius: 5
-        color: capsules.theme.tile
+        color: capsules.theme.well
         Glyph {
           anchors.horizontalCenter: parent.horizontalCenter
           visible: cover.status !== Image.Ready

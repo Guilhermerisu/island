@@ -1,11 +1,10 @@
 import QtQuick
 import Quickshell.Io
-import qs.Commons
+import qs.Commons as Commons
 
-// The island's colours, font and motion speed. By default the island is black
-// with neutral, macOS-like text and greys, and only the accent comes from the
-// Omarchy theme; with `followTheme` it takes the theme's background, text and
-// status colours instead (Settings → General → Appearance).
+// The island's colours, font and motion speed. The fill is classic black,
+// neutral light, or follows Omarchy's theme. Text and greys stay neutral
+// (macOS-like); only the accent comes from the theme.
 Item {
   id: theme
   required property var settings
@@ -17,7 +16,7 @@ Item {
   readonly property string pluginFont: "Adwaita Sans"
   readonly property string textFontFamily: {
     var mode = settings.textFontMode || "island"
-    if (mode === "omarchy") return Style.font.menuFamily || Style.font.family || pluginFont
+    if (mode === "omarchy") return Commons.Style.font.menuFamily || Commons.Style.font.family || pluginFont
     var custom = String(settings.customFont || "").trim()
     if (mode === "custom" && custom) return custom
     return pluginFont
@@ -39,64 +38,42 @@ Item {
     if (family !== pluginFont || !(size > 0)) return 0
     return size * (-0.0223 + 0.185 * Math.exp(-0.1745 * size))
   }
-  // Follow the active Omarchy theme: the island takes the theme's background
-  // and foreground instead of its fixed black-and-neutral look, and its
-  // status colours come from the theme's own palette. Omarchy's Color
-  // singleton is reloaded live when a theme is applied, so these update
-  // without a shell restart. Off by default: the island stays black, with
-  // only the accent from the theme.
-  readonly property bool followTheme: !!settings.followTheme
-  readonly property color background: followTheme ? Color.background : "#000000"
-  // The island's text is a neutral near-white unless it follows the theme,
-  // whose foreground is often tinted (and dark on light themes); every grey
-  // below is derived from it, so following a theme tints them all.
-  readonly property color text: followTheme ? Color.foreground : "#e6e6e6"
-  // Secondary text and glyphs: the text colour at 60%, as macOS's secondary
-  // label. It stays neutral when the island is black, and takes the theme's
-  // tint when following one.
+  readonly property string appearanceMode: settings.appearance === "light" || settings.appearance === "dark" || settings.appearance === "theme"
+    ? settings.appearance
+    : (settings.themeBackground === true ? "theme" : "dark")
+  readonly property color background: appearanceMode === "light" ? "#f5f5f7" : appearanceMode === "theme" ? Commons.Color.background : "#000000"
+  readonly property bool isLight: contrastRatio(background, "#1a1a1a") > contrastRatio(background, "#e6e6e6")
+  // A neutral label rather than the theme's foreground, which is often
+  // tinted; every grey below is derived from it. Flip light/dark ink so
+  // light theme backgrounds stay readable.
+  readonly property color text: isLight ? "#1a1a1a" : "#e6e6e6"
+  // Secondary text and glyphs: a neutral grey, as macOS's secondary label,
+  // not the theme's muted colour, which is often tinted and looks dirty
+  // next to the neutral cards. The accent alone carries the theme.
   readonly property color muted: secondary
-  readonly property color accent: Color.accent
-  // Status, colourful live activities and charts: Apple's dark-mode system
-  // colours by default, so they keep their meaning whatever the Omarchy
-  // theme, or the theme's palette when following it.
-  readonly property var system: followTheme ? themedSystem : defaultSystem
-  readonly property var defaultSystem: ({
+  // The accent is mostly a fill (bars, switches, selections), so it needs
+  // WCAG's 3:1 for non-text against the island. A theme accent that is
+  // missing or too close to the island falls back to the neutral label.
+  readonly property color accent: {
+    var a = Commons.Color.accent
+    return a !== undefined && a !== null && contrastRatio(a, background) >= 3 ? a : text
+  }
+  // Apple's system colours (adapted for dark or light backgrounds), for what
+  // keeps its meaning whatever the Omarchy theme: status, live activities, charts.
+  readonly property var system: isLight ? ({
+    red: "#ff3b30", orange: "#e07b00", yellow: "#b88200", green: "#248a3d", cyan: "#0082a8",
+    blue: "#007aff", indigo: "#5856d6", purple: "#af52de", gray: "#6e6e73"
+  }) : ({
     red: "#ff453a", orange: "#ff9f0a", yellow: "#ffd60a", green: "#30d158", cyan: "#64d2ff",
     blue: "#0a84ff", indigo: "#5e5ce6", purple: "#bf5af2", gray: "#8e8e93"
   })
-  // The theme's palette, mapped onto the island's system roles. Both naming
-  // styles in colors.toml are covered (`red`, `green`, … and `color1`,
-  // `color2`, …), with Omarchy's foundational roles as the last resort.
-  readonly property var themedSystem: ({
-    red: palette.red || palette.color1 || Color.urgent,
-    orange: palette.orange || palette.bright_yellow || palette.yellow || palette.color3 || Color.urgent,
-    yellow: palette.yellow || palette.bright_yellow || palette.color3 || Color.foreground,
-    green: palette.green || palette.bright_green || palette.color2 || Color.accent,
-    cyan: palette.cyan || palette.bright_cyan || palette.color6 || Color.accent,
-    blue: palette.blue || palette.bright_blue || palette.color4 || Color.accent,
-    indigo: palette.magenta || palette.bright_magenta || palette.color5 || Color.accent,
-    purple: palette.bright_magenta || palette.magenta || palette.color5 || Color.accent,
-    gray: palette.muted || palette.color8 || Color.muted
-  })
-  // colors.toml as "key -> #rrggbb", so the theme's palette can be used for
-  // more than the four roles Omarchy's Color exposes.
-  property var palette: ({})
-  function parseColors(raw) {
-    var out = ({})
-    var lines = String(raw || "").split("\n")
-    for (var i = 0; i < lines.length; i++) {
-      var match = lines[i].match(/^\s*([A-Za-z0-9_-]+)\s*=\s*["']?(#[0-9A-Fa-f]{6})/)
-      if (match) out[match[1]] = match[2]
-    }
-    return out
-  }
-  readonly property color accentText: contrastOn(Color.accent)
-  readonly property color urgent: Color.urgent
+  readonly property color accentText: contrastOn(accent)
+  readonly property color urgent: Commons.Color.urgent
   readonly property color surface: card
   // The island's greys: a few text-tint levels every view shares, so a card,
   // a hover or a divider is the same grey everywhere. `fill()` is see-through
   // (for hovers and edges laid over anything); `solid()` is that grey on the
-  // black island. Accent tints follow the same idea with `accentFill()`.
+  // island fill. Accent tints follow the same idea with `accentFill()`.
   readonly property var greys: ({ quiet: 0.05, subtle: 0.08, raised: 0.12, strong: 0.16, stronger: 0.22 })
   readonly property var accentTints: ({ soft: 0.18, medium: 0.3, ring: 0.5 })
   function fill(level) { return withAlpha(text, greys[level]) }
@@ -105,11 +82,16 @@ Item {
   readonly property color secondary: Qt.tint(background, withAlpha(text, 0.6))
   // Neutral (not theme-tinted) grey for placeholders and the search glyph.
   readonly property color placeholder: Qt.tint(background, withAlpha(text, 0.38))
+  // macOS's tertiary label: timestamps, chevrons, empty-state symbols.
+  readonly property color tertiary: placeholder
   readonly property color card: solid("subtle")
   readonly property color tile: solid("raised")
   readonly property color well: solid("strong")
   readonly property color wellHover: solid("stronger")
-  readonly property color hairline: fill("subtle")
+  readonly property color hairline: isLight ? withAlpha(text, 0.12) : fill("subtle")
+  // The island's own outline, brighter than the chrome's hairlines so the
+  // black pill stays visible against a black wallpaper.
+  readonly property color outlineColor: withAlpha(text, 0.28)
   // Corner radii, so a corner is the same size everywhere. A box sitting
   // directly in an open view (a card, a group, a list) is concentric with
   // the island: its 30 radius minus the usual 16 padding.
@@ -149,10 +131,19 @@ Item {
   property string name: ""
 
   function withAlpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
-  function luminance(x) { return 0.2126 * x.r + 0.7152 * x.g + 0.0722 * x.b }
+  function linearChannel(c) { return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4) }
+  function relativeLuminance(c) {
+    c = Qt.color(c)
+    return 0.2126 * linearChannel(c.r) + 0.7152 * linearChannel(c.g) + 0.0722 * linearChannel(c.b)
+  }
+  function contrastRatio(a, b) {
+    var first = relativeLuminance(a), second = relativeLuminance(b)
+    return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05)
+  }
+  // The island's fill or its label, whichever reads better on `c` (WCAG
+  // contrast), so ink on the accent keeps the theme's own surfaces.
   function contrastOn(c) {
-    var l = luminance(c)
-    return Math.abs(l - luminance(background)) > Math.abs(l - luminance(text)) ? background : text
+    return contrastRatio(c, background) >= contrastRatio(c, text) ? background : text
   }
 
   FileView {
@@ -160,25 +151,6 @@ Item {
     watchChanges: true
     printErrors: false
     onLoaded: theme.name = text().trim()
-    onFileChanged: reload()
-  }
-  // The theme's colors.toml, re-read whenever Omarchy writes a new
-  // theme.generation (it does at the end of every theme switch), so the
-  // island's palette follows a theme change without a restart.
-  FileView {
-    id: colorsFile
-    path: theme.home + "/.local/state/omarchy/current/theme/colors.toml"
-    watchChanges: false
-    printErrors: false
-    onLoaded: theme.palette = theme.parseColors(text())
-    onLoadFailed: theme.palette = ({})
-  }
-  FileView {
-    id: generationFile
-    path: theme.home + "/.local/state/omarchy/current/theme.generation"
-    watchChanges: true
-    printErrors: false
-    onLoaded: colorsFile.reload()
     onFileChanged: reload()
   }
 }

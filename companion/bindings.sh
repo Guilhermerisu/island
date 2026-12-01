@@ -12,6 +12,8 @@
 #                                  is kept with the keys.
 #   bindings.sh addons <ids>       the enabled addons, comma-separated: the
 #                                  others' bindings are kept but switched off
+#   bindings.sh volume on|off      send the volume keys through the island (for
+#                                  volume above 100%), or leave them to Omarchy
 #   bindings.sh reset              forget every change and match the keys again
 #   bindings.sh remove [--dry-run] delete the file and its loader line
 set -euo pipefail
@@ -90,9 +92,18 @@ current() {
   sed -nE 's/^(-- off: )?island\("([^"]*)", "[^"]*", "([^"]*)"\)$/\3\t\2/p' "$file"
 }
 
+# The island syncs the addons and the volume keys on every start, often at
+# the same moment: one at a time, or the second write loses the first's change.
+lock="${XDG_RUNTIME_DIR:-/tmp}/island-bindings.lock"
+exec 9>"$lock"
+flock 9
+
 # The enabled addons, as the file last recorded them.
 enabled_addons=""
 [[ -f $file ]] && enabled_addons=$(sed -n 's/^-- addons: //p' "$file" | head -n 1)
+# Whether the volume keys go through the island; off leaves Omarchy's own.
+volume_keys=off
+[[ -f $file ]] && grep -qxF -- "-- volume: on" "$file" && volume_keys=on
 
 # Set once setup has matched the file against Omarchy's current shortcuts. An
 # older file keeps lacking it (the island rewrites the file on every start, so
@@ -133,12 +144,14 @@ write_file() {
     echo "  hl.unbind(keys)"
     echo "  o.bind(keys, description, \"$prefix \" .. command)"
     echo "end"
-    echo "local function volume(keys, description, action)"
-    echo "  hl.unbind(keys)"
-    echo "  o.bind(keys, description,"
-    echo "    \"omarchy-shell guilhermerisu.island volume \" .. action .. \" || omarchy-audio-output-volume \" .. action,"
-    echo "    { locked = true, repeating = action ~= \"mute-toggle\" })"
-    echo "end"
+    if [[ $volume_keys == on ]]; then
+      echo "local function volume(keys, description, action)"
+      echo "  hl.unbind(keys)"
+      echo "  o.bind(keys, description,"
+      echo "    \"$prefix volume \" .. action .. \" || omarchy-audio-output-volume \" .. action,"
+      echo "    { locked = true, repeating = action ~= \"mute-toggle\" })"
+      echo "end"
+    fi
     if [[ -n ${plugin_keys[*]+x} ]]; then
       echo "local function plugin(keys, description, id)"
       echo "  hl.unbind(keys)"
@@ -148,6 +161,7 @@ write_file() {
     echo
     if $matched; then echo "$format_line"; fi
     echo "-- addons: $enabled_addons"
+    echo "-- volume: $volume_keys"
     for spec in "${catalog[@]}"; do
       id=$(field "$spec" 0)
       [[ -n ${keys_for[$id]:-} ]] || continue
@@ -157,14 +171,16 @@ write_file() {
     for id in "${!plugin_keys[@]}"; do
       printf 'plugin("%s", "%s", "%s")\n' "${plugin_keys[$id]}" "${plugin_names[$id]}" "$id"
     done
-    echo
-    echo "-- Volume and mute keys go through the island, so its HUD and overdrive"
-    echo "-- (150% in Settings) apply; a missing island falls back to Omarchy's script."
-    echo 'volume("XF86AudioRaiseVolume", "Volume up", "raise")'
-    echo 'volume("XF86AudioLowerVolume", "Volume down", "lower")'
-    echo 'volume("XF86AudioMute", "Mute", "mute-toggle")'
-    echo 'volume("ALT + XF86AudioRaiseVolume", "Volume up precise", "+1")'
-    echo 'volume("ALT + XF86AudioLowerVolume", "Volume down precise", "-1")'
+    if [[ $volume_keys == on ]]; then
+      echo
+      echo "-- Volume above 100% is on in Settings: the volume and mute keys go through"
+      echo "-- the island, so they reach 150%; a missing island falls back to Omarchy's script."
+      echo 'volume("XF86AudioRaiseVolume", "Volume up", "raise")'
+      echo 'volume("XF86AudioLowerVolume", "Volume down", "lower")'
+      echo 'volume("XF86AudioMute", "Mute", "mute-toggle")'
+      echo 'volume("ALT + XF86AudioRaiseVolume", "Volume up precise", "+1")'
+      echo 'volume("ALT + XF86AudioLowerVolume", "Volume down precise", "-1")'
+    fi
     echo
     echo "-- While Settings records a shortcut, the island switches to this submap so"
     echo "-- the keys reach it instead of running their bindings. Its one bind leaves it."
@@ -305,6 +321,18 @@ cmd_addons() {
   [[ $(grep -v '^-- addons: ' "$file") == "$before" ]] || reload
 }
 
+# Like `addons`: reloads Hyprland only when the volume keys changed hands.
+cmd_volume() {
+  local before
+  [[ $1 == on || $1 == off ]] || { echo "Usage: bindings.sh volume on|off" >&2; exit 1; }
+  [[ -f $file ]] || return 0
+  before=$(cat "$file")
+  volume_keys=$1
+  load_current
+  write_file
+  [[ $(cat "$file") == "$before" ]] || reload
+}
+
 cmd_reset() {
   rm -f "$file"
   matched=false
@@ -337,7 +365,8 @@ case "${1:-}" in
   bound) records ;;
   set) (( $# >= 2 )) || { echo "Usage: bindings.sh set <id> <keys> [name]" >&2; exit 1; }; cmd_set "$2" "${3:-}" "${4:-}" ;;
   addons) cmd_addons "${2:-}" ;;
+  volume) cmd_volume "${2:-}" ;;
   reset) cmd_reset ;;
   remove) cmd_remove "${2:-}" ;;
-  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

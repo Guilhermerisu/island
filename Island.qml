@@ -37,6 +37,9 @@ Item {
   readonly property bool downloadPill: downloadDone || downloadActive
   readonly property bool mediaPill: restingFree && !downloadPill && nowPlaying.playing && settings.mediaPill
   // The live-activity pills' height, and the resting clock's.
+  // The gap between the screen's top edge and the island; none with the notch,
+  // which hangs from the edge.
+  readonly property real islandTop: settings.notch ? 0 : islandSettings.topGap
   readonly property real pillHeight: settings.notch ? 40 : 44
   readonly property real clockHeight: clockStacked ? (settings.notch ? 40 : 42) : (settings.notch ? 36 : 40)
 
@@ -68,20 +71,39 @@ Item {
   readonly property bool muted: !!(Pipewire.defaultAudioSink && Pipewire.defaultAudioSink.audio
     && Pipewire.defaultAudioSink.audio.muted)
 
-  // The volume keys (bound through companion/bindings.sh) land here, so they
-  // follow the same 150% ceiling and 100% detent as the slider and wheel.
+  // While overdrive is on, the volume keys are bound to the island (see
+  // companion/bindings.sh `volume`) and land here, so they follow the same
+  // 150% ceiling and 100% detent as the slider and wheel. With it off they
+  // stay on Omarchy's own binding.
+  readonly property bool volumeKeys: !!settings.volumeBoost
+  onVolumeKeysChanged: syncVolumeKeys()
+  property bool volumeKeysStale: false
+  Process {
+    id: volumeKeySync
+    onExited: if (root.volumeKeysStale) root.syncVolumeKeys()
+  }
+  function syncVolumeKeys() {
+    if (volumeKeySync.running) { volumeKeysStale = true; return }
+    volumeKeysStale = false
+    volumeKeySync.command = ["bash", companionSetup.companionDir + "/bindings.sh", "volume", volumeKeys ? "on" : "off"]
+    volumeKeySync.running = true
+  }
+
   property double lastMuteKey: 0
   function stepVolume(action) {
     var sink = Pipewire.defaultAudioSink
     if (!sink || !sink.audio) return ""
     var audio = sink.audio
+    var target
     if (action === "mute-toggle") {
       // Some keyboards bounce the mute key; the stock script ignores a second
       // toggle within 250ms too.
       var now = Date.now()
       if (now - lastMuteKey < 250) return String(Math.round(audio.volume * 100))
       lastMuteKey = now
-      audio.muted = !audio.muted
+      var nowMuted = !audio.muted
+      audio.muted = nowMuted
+      keyVolumeOsd(audio.volume, nowMuted, false)
       return String(Math.round(audio.volume * 100))
     }
     var up
@@ -96,21 +118,35 @@ Item {
       amount = Number(precise[2]) / 100
     }
     var before = audio.volume
-    var beforeMuted = audio.muted
-    var next = audio.volume + (up ? amount : -amount)
+    var wasMuted = audio.muted
+    var next = before + (up ? amount : -amount)
     // Crossing 100% lands on it, so one more press moves on.
-    if (volumeMax > 1 && ((audio.volume < 1 && next > 1) || (audio.volume > 1 && next < 1)))
+    if (volumeMax > 1 && ((before < 1 && next > 1) || (before > 1 && next < 1)))
       next = 1
-    audio.muted = false
     // Raising stops at the setting's ceiling; lowering always comes back
     // down, even from a volume a previous overdrive setting left behind.
-    audio.volume = up ? Math.min(volumeMax, next)
-      : Math.max(0, Math.min(Math.max(volumeMax, audio.volume), next))
-    // At the ceiling the level doesn't change, so the sink watcher stays
-    // quiet; show the HUD anyway so the key doesn't look dead.
-    if (settings.volumeHud && audio.volume === before && audio.muted === beforeMuted)
-      showFeedback("", 1800, "volume")
-    return String(Math.round(audio.volume * 100))
+    target = up ? Math.min(volumeMax, next)
+      : Math.max(0, Math.min(Math.max(volumeMax, before), next))
+    audio.muted = false
+    audio.volume = target
+    // At the ceiling (or floor) nothing changes, so the sink watcher stays
+    // quiet; show the HUD anyway so the key doesn't look dead. Compared with
+    // the target, as PipeWire may not have applied the new volume yet.
+    keyVolumeOsd(target, false, !wasMuted && Math.abs(target - before) < 0.001)
+    return String(Math.round(target * 100))
+  }
+  // Feedback for a volume key. With the volume HUD on, the sink watcher shows
+  // a change and only an unchanged level needs a nudge; with it off, the key
+  // gets the OSD pill Omarchy's script would have sent.
+  // `muted` is passed in, as PipeWire may not have applied it yet either.
+  function keyVolumeOsd(level, muted, unchanged) {
+    if (settings.volumeHud) {
+      if (unchanged) showFeedback("", 1800, "volume")
+      return
+    }
+    var percent = Math.round(level * 100)
+    var silent = muted || percent === 0
+    showOsd(JSON.stringify({ icon: silent ? "volume-muted" : "volume-high", value: String(percent), max: "100" }))
   }
 
   readonly property string wantedOutput: String(barConfig.output || "DP-1")
@@ -134,6 +170,8 @@ Item {
   readonly property var theme: themeData
   Theme { id: themeData; settings: root.settings; home: root.home }
   readonly property QtObject settings: islandSettings.values
+  // The file behind them, and whether it read.
+  readonly property var settingsStore: islandSettings
   IslandSettings { id: islandSettings; home: root.home }
 
   readonly property var clockDate: clock.date
@@ -207,7 +245,8 @@ Item {
   // ---------- Workspace switches ----------
 
   // Omarchy's bar's workspaces: 1–5 always, and any other up to 10 that
-  // exists. Switching shows them for a moment (see WorkspacePill).
+  // exists, for the hover capsules (see HoverCapsules). The switch
+  // indicator (WorkspacePill) has its own fixed 1–10.
   readonly property var workspaceIds: {
     var ids = [1, 2, 3, 4, 5]
     var values = Hyprland.workspaces.values
@@ -219,7 +258,7 @@ Item {
   }
   readonly property int focusedWorkspaceId: Hyprland.focusedWorkspace ? Hyprland.focusedWorkspace.id : -1
   onFocusedWorkspaceIdChanged: {
-    if (activities.ready && settings.workspaceHud && focusedWorkspaceId > 0) showFeedback("", 1200, "workspaces")
+    if (activities.ready && settings.workspaceHud && focusedWorkspaceId > 0 && focusedWorkspaceId <= 10) showFeedback("", 1200, "workspaces")
   }
 
   // ---------- Device live activities: battery, Bluetooth ----------
@@ -313,8 +352,7 @@ Item {
   function surfaceOpenFor(v) { return surfaceNames.indexOf(v) !== -1 }
 
   // Going straight from one view to another, the new one starts halfway
-  // through the old one's fade: both are blurred by then (see Surface), so
-  // there's no legible overlap and no empty moment.
+  // through the old one's fade, so there's no empty moment (see Surface).
   property string previousView: "rest"
   property bool switchingSurface: false
 
@@ -364,6 +402,7 @@ Item {
   Component.onCompleted: {
     initialized = true
     if (watchesToplevels) tilingRefreshTimer.restart()
+    syncVolumeKeys()
   }
 
   // The media service handles the media keys and summons the stock OSD, which
@@ -444,6 +483,7 @@ Item {
     id: islandUpdater
     pluginDir: root.setup.pluginDir
     onAvailable: root.announceUpdate()
+    onFailed: function(row) { root.showBanner(row, 15000) }
   }
   OsdBridge { id: osdBridge; host: root }
   // The banner waits until nothing else is on the island.
@@ -489,11 +529,24 @@ Item {
     home: root.home
     historyVisible: root.view === "controls" || root.view === "notifications"
     stacked: root.settings.stackNotifications
+    hideClaude: root.addons.isEnabled("agents") && root.addons.option("agents", "live") !== false
+    // Keeps the pill in step when the notification is dismissed elsewhere.
+    onDismissedElsewhere: if (root.notificationPill) root.dismissFeedback()
     onArrived: function(row) {
-      // One with buttons stays long enough to press one.
+      root.playNotificationSound()
+      // One with buttons stays long enough to press one; 0 seconds keeps it
+      // up until it's dismissed (a day, the longest a timer here runs).
+      var seconds = Number(root.settings.bannerSeconds)
+      var duration = seconds > 0 ? seconds * 1000 : 86400000
       if (!root.surfaceOpen) root.showFeedback(String(row.summary || row.app || "Notification"),
-        Math.max(root.settings.bannerSeconds * 1000, root.settings.notificationButtons && (row.actions || []).length > 0 ? 8000 : 0), "notification")
+        Math.max(duration, root.settings.notificationButtons && (row.actions || []).length > 0 ? 8000 : 0), "notification")
     }
+  }
+  // The sound picked in Settings → Notifications, from the freedesktop theme.
+  function playNotificationSound(name) {
+    var sound = String(name || root.settings.notificationSound || "none")
+    if (sound === "none" || !/^[a-z0-9-]+$/.test(sound)) return
+    Quickshell.execDetached(["pw-play", "/usr/share/sounds/freedesktop/stereo/" + sound + ".oga"])
   }
   // The island's own banners (setup, updates) in the notification pill.
   function showBanner(row, duration) {
@@ -506,18 +559,13 @@ Item {
     feedbackKind = ""
     view = "rest"
   }
-  function dismissPillNotification() {
-    var row = notifications.last
-    dismissFeedback()
-    if (row) notifications.command("dismissKey", row)
-  }
 
   property string menuRoute: "root"
 
   // A tray app whose own menu the tray view opens straight to (see
   // TrayList), set by a right click on it in the hover capsules.
   property var trayMenuFor: null
-  readonly property string hoverMode: settings.hoverStyle ? settings.hoverStyle : settings.hoverCapsules ? "capsules" : settings.hoverExpand ? "expand" : "none"
+  readonly property string hoverMode: settings.hoverStyle || "none"
 
   function toggleView(name) {
     view = view === name ? "rest" : name
@@ -548,6 +596,12 @@ Item {
       else root.openSettings(pages[0].title)
       return root.view
     }
+    // Settings at one of its panes, by name ("Appearance", "Notifications").
+    function settings(page: string): string {
+      if (root.view === "settings") root.settingsPage = page
+      else root.openSettings(page)
+      return root.view
+    }
     function toggle(): string { return root.toggleView("controls") }
     // The volume keys: the island's own step, so overdrive and the 100%
     // detent apply (see companion/bindings.sh).
@@ -561,6 +615,11 @@ Item {
       var ask = root.addons.root("ask")
       if (ask) ask.ask(question)
       return root.view
+    }
+    // From services/update.sh, when the update couldn't go ahead.
+    function updateFailed(reason: string): string {
+      root.updater.fail(reason)
+      return "shown"
     }
     function companionStatus(): string { return root.setup.status }
     function installCompanion(): string {
@@ -594,6 +653,15 @@ Item {
       required property var modelData
       PanelWindow {
         id: window
+        // Hidden by a right-click on this screen's island (see EdgeClick),
+        // until a right-click on its top edge brings it back.
+        property bool manuallyHidden: false
+        Connections {
+          target: root.settings
+          function onHideOnRightClickChanged() {
+            if (!root.settings.hideOnRightClick) window.manuallyHidden = false
+          }
+        }
         screen: perScreen.modelData
         visible: perScreen.modelData.name === root.outputName
         color: "transparent"
@@ -661,11 +729,38 @@ Item {
         readonly property bool isEffectivelyHidden: (root.barHidden || autoHideCondition)
           && (root.view === "rest" || hasScreensaver)
 
-        // Hover at the top edge can bring a hidden island back.
-        readonly property bool revealArmed: isEffectivelyHidden && !hasScreensaver
+        // Hover at the top edge can bring a hidden island back, unless a
+        // right-click hid it: then a right-click on the edge does.
+        readonly property bool revealArmed: isEffectivelyHidden && !hasScreensaver && !window.manuallyHidden
 
-        readonly property bool islandHidden: isEffectivelyHidden
-          && !(revealArmed && edgeRevealed)
+        readonly property bool manuallyHiddenAtRest: window.manuallyHidden && root.view === "rest"
+        readonly property bool edgeClickAllowed: visible && root.settings.hideOnRightClick
+          && !hasScreensaver && root.view === "rest"
+        readonly property bool clickRevealArmed: edgeClickAllowed && window.manuallyHidden
+
+        readonly property bool islandHidden: manuallyHiddenAtRest || (isEffectivelyHidden
+          && !(revealArmed && edgeRevealed))
+
+        // A right-click hides the island, or, on the strip of the top edge
+        // it leaves, brings it back (to where auto-hide leaves it).
+        component EdgeClick: MouseArea {
+          required property bool revealing
+          anchors.fill: parent
+          z: 10
+          acceptedButtons: Qt.RightButton
+          onClicked: {
+            if (revealing && window.isEffectivelyHidden) {
+              window.edgeRevealed = true
+              edgeLeaveTimer.restart()
+            }
+            if (!revealing) {
+              island.glanceActive = false
+              island.capsulesActive = false
+              capsulesEnterTimer.stop()
+            }
+            window.manuallyHidden = !revealing
+          }
+        }
 
         // Only the island takes input, except while a view is open: then the
         // whole screen does, so outsideArea can close it. While the island can
@@ -673,6 +768,7 @@ Item {
         mask: Region {
           item: root.closesOnOutsideClick ? outsideArea : window.islandHidden ? null : island
           regions: [
+            Region { item: window.clickRevealArmed ? clickRevealStrip : null },
             Region { item: window.revealArmed ? revealStrip : null },
             Region { item: satellitePill && satellitePill.shown ? satellitePill : null },
             Region { item: hoverCapsules && hoverCapsules.shown ? hoverCapsules.leftGroup : null },
@@ -691,6 +787,16 @@ Item {
         }
 
         Item {
+          id: clickRevealStrip
+          anchors.top: parent.top
+          anchors.horizontalCenter: parent.horizontalCenter
+          width: Math.max(100, Math.min(280, island.targetWidth))
+          height: 6
+          visible: window.clickRevealArmed
+          EdgeClick { revealing: true; enabled: window.clickRevealArmed }
+        }
+
+        Item {
           id: revealStrip
           anchors.top: parent.top
           anchors.horizontalCenter: parent.horizontalCenter
@@ -698,7 +804,7 @@ Item {
           // Once revealed it reaches down past the island, so the gap above
           // the floating pill still counts as hovering and doesn't hide it.
           height: !window.revealArmed ? 0
-            : window.edgeRevealed ? (root.settings.notch ? 0 : 8) + island.height : 4
+            : window.edgeRevealed ? root.islandTop + island.height : 4
           visible: height > 0
 
           HoverHandler {
@@ -728,7 +834,7 @@ Item {
           transformOrigin: island.transformOrigin
           opacity: root.surfaceOpen ? 1 : 0
           visible: opacity > 0.01
-          Behavior on opacity { MotionAnimation { theme: root.theme; pace: root.surfaceOpen ? "morph" : "exit"; curve: "fade" } }
+          Behavior on opacity { id: opacityMotion; MotionAnimation { theme: root.theme; pace: towards(opacityMotion.targetValue, root.surfaceOpen ? "morph" : "exit"); curve: "fade" } }
           layer.enabled: visible
           layer.effect: MultiEffect { blurEnabled: true; blurMax: 8; blur: 1 }
           Shape {
@@ -763,7 +869,7 @@ Item {
           x: (parent.width - width) / 2
           // On a spring like the shape, so hiding and showing again quickly
           // turns around smoothly.
-          MotionSpring { id: ySpring; theme: root.theme; pace: "standard"; target: window.islandHidden ? -island.height - 20 : root.settings.notch ? 0 : 8 }
+          MotionSpring { id: ySpring; theme: root.theme; pace: "standard"; target: window.islandHidden ? -island.height - 20 : root.islandTop }
           y: ySpring.value
           readonly property Item activeSurface: views.surfaceFor(root.view)
           readonly property Item activePill: pills.active
@@ -843,10 +949,18 @@ Item {
           readonly property real targetRadius: activeSurface && activeSurface.cornerRadius > 0 ? activeSurface.cornerRadius
             : activePill && activePill.pillRadius > 0 ? activePill.pillRadius
             : root.surfaceOpen ? 30 : 38
-          readonly property real radiusCap: radiusSpring.value
-          radius: Math.min(height / 2, root.settings.notch && !root.surfaceOpen ? Math.min(radiusCap, 16) : radiusCap)
-          topLeftRadius: root.settings.notch ? 0 : radius
-          topRightRadius: root.settings.notch ? 0 : radius
+          // The shape's size and corners for this frame, from the springs
+          // all at once (see morphDriver), so the outlines are built once a
+          // frame rather than once for each spring that moved.
+          property var morph: ({ width: 0, height: 0, radius: 0 })
+          readonly property var frame: {
+            var h = Math.max(28, morph.height)
+            var r = Math.min(h / 2, root.settings.notch && !root.surfaceOpen ? Math.min(morph.radius, 16) : morph.radius)
+            return { width: Math.max(40, morph.width), height: h, radius: r, top: root.settings.notch ? 0 : r }
+          }
+          radius: frame.radius
+          topLeftRadius: frame.top
+          topRightRadius: frame.top
           readonly property bool lifted: root.view === "rest" && clockHover.hovered && !root.settings.notch && !island.isGlanceExpanded && !island.capsulesShown
           // Lifts a touch under the pointer and squishes while pressed, then
           // springs back past its size on release, like the iPhone's island.
@@ -879,16 +993,16 @@ Item {
           // the radius and clipping the pills and views rely on.
           color: "transparent"
           clip: true
-          readonly property var cornerRadii: ({ topLeft: topLeftRadius, topRight: topRightRadius, bottomLeft: radius, bottomRight: radius })
-          readonly property string outline: Squircle.path(width, height, cornerRadii, 0.6)
+          readonly property string outline: Squircle.path(frame.width, frame.height,
+            ({ topLeft: frame.top, topRight: frame.top, bottomLeft: frame.radius, bottomRight: frame.radius }), 0.6)
           // The same outline inset half a pixel, so a 1px edge stroke lands
           // inside the shape. Only built while the edge shows, so a resting
           // pill's morphs redraw one outline, not two.
           readonly property string edgeOutline: !islandEdge.visible ? ""
-            : root.settings.notch ? Squircle.notchPath(width - 1, height - 1, Math.max(0, radius - 0.5), 10, 0.6)
-            : Squircle.path(width - 1, height - 1, ({
-                topLeft: Math.max(0, topLeftRadius - 0.5), topRight: Math.max(0, topRightRadius - 0.5),
-                bottomLeft: Math.max(0, radius - 0.5), bottomRight: Math.max(0, radius - 0.5) }), 0.6)
+            : root.settings.notch ? Squircle.notchPath(frame.width - 1, frame.height - 1, Math.max(0, frame.radius - 0.5), 10, 0.6)
+            : Squircle.path(frame.width - 1, frame.height - 1, ({
+                topLeft: Math.max(0, frame.top - 0.5), topRight: Math.max(0, frame.top - 0.5),
+                bottomLeft: Math.max(0, frame.radius - 0.5), bottomRight: Math.max(0, frame.radius - 0.5) }), 0.6)
           Shape {
             anchors.fill: parent
             preferredRendererType: Shape.CurveRenderer
@@ -908,9 +1022,23 @@ Item {
           // Going from one view to a smaller one is a way back, as quick as a close.
           readonly property bool shrinkingToView: root.switchingSurface && (targetHeight < heightSpring.value - 1 || targetWidth < widthSpring.value - 1)
           readonly property string morphPace: root.surfaceOpen && !shrinkingToView ? "morph" : "collapse"
-          MotionSpring { id: widthSpring; theme: root.theme; pace: island.morphPace }
-          MotionSpring { id: heightSpring; theme: root.theme; pace: island.morphPace }
-          MotionSpring { id: radiusSpring; theme: root.theme; pace: island.morphPace; target: island.targetRadius }
+          MotionSpring { id: widthSpring; theme: root.theme; pace: island.morphPace; driven: true }
+          MotionSpring { id: heightSpring; theme: root.theme; pace: island.morphPace; driven: true }
+          MotionSpring { id: radiusSpring; theme: root.theme; pace: island.morphPace; driven: true; target: island.targetRadius }
+          // Steps the three together and hands the shape over once a frame.
+          FrameAnimation {
+            id: morphDriver
+            running: !widthSpring.settled || !heightSpring.settled || !radiusSpring.settled
+            onTriggered: {
+              if (!widthSpring.settled) widthSpring.step(frameTime)
+              if (!heightSpring.settled) heightSpring.step(frameTime)
+              if (!radiusSpring.settled) radiusSpring.step(frameTime)
+              island.commitMorph()
+            }
+          }
+          function commitMorph() {
+            morph = { width: widthSpring.value, height: heightSpring.value, radius: radiusSpring.value }
+          }
           Timer { id: widthLag; interval: root.theme.morphLag; onTriggered: widthSpring.target = island.targetWidth }
           Timer { id: heightLag; interval: root.theme.morphLag; onTriggered: heightSpring.target = island.targetHeight }
           // A view settles its height over a few frames as it lays out; a
@@ -932,9 +1060,17 @@ Item {
           Component.onCompleted: {
             widthSpring.target = widthSpring.value = targetWidth
             heightSpring.target = heightSpring.value = targetHeight
+            radiusSpring.value = radiusSpring.target
+            widthSpring.settled = heightSpring.settled = radiusSpring.settled = true
+            commitMorph()
           }
-          width: Math.max(40, widthSpring.value)
-          height: Math.max(28, heightSpring.value)
+          width: frame.width
+          height: frame.height
+
+          EdgeClick {
+            revealing: false
+            enabled: window.edgeClickAllowed && !window.islandHidden
+          }
 
           MouseArea {
             id: islandTap
@@ -982,9 +1118,9 @@ Item {
 
           Views { id: views; host: root; anchors.fill: parent }
         }
-        // A faint light edge around the open island, so its black still
-        // reads against a dark wallpaper; fainter on the resting pill while
-        // it's lifted under the pointer.
+        // A faint light edge around the open island (and banners like
+        // notifications), so the fill still reads against a matching
+        // wallpaper; fainter on the resting pill while it's lifted.
         Item {
           id: islandEdge
           x: island.x
@@ -993,16 +1129,24 @@ Item {
           height: island.height
           scale: island.scale
           transformOrigin: island.transformOrigin
-          opacity: root.surfaceOpen ? 1 : (island.lifted || island.isGlanceExpanded) ? 0.6 : 0
+          readonly property bool prominent: root.surfaceOpen || root.view === "feedback"
+          readonly property bool raised: island.lifted || island.isGlanceExpanded
+          // With Outline on, a brighter edge on the resting pill too, so it
+          // doesn't vanish against a black wallpaper. Open and lifted, the
+          // edge stays the chrome's hairline, so banners don't read brighter
+          // than an expanded island.
+          readonly property bool restingEdge: !prominent && !raised && root.settings.restingOutline
+          opacity: prominent ? 1 : raised ? (root.theme.isLight ? 0.8 : 0.6) : restingEdge ? 0.75 : root.theme.isLight ? 0.65 : 0
           visible: opacity > 0.01
-          Behavior on opacity { MotionAnimation { theme: root.theme; pace: root.surfaceOpen || island.lifted || island.isGlanceExpanded ? "morph" : "exit"; curve: "fade" } }
+          Behavior on opacity { id: opacityMotion2; MotionAnimation { theme: root.theme; pace: towards(opacityMotion2.targetValue, islandEdge.prominent || islandEdge.raised ? "morph" : "exit"); curve: "fade" } }
           Shape {
             anchors.fill: parent
             anchors.margins: 0.5
             preferredRendererType: Shape.CurveRenderer
             ShapePath {
               strokeWidth: 1
-              strokeColor: root.theme.fill("raised")
+              strokeColor: islandEdge.restingEdge ? root.theme.outlineColor : root.theme.hairline
+              Behavior on strokeColor { MotionColorAnimation { theme: root.theme } }
               fillColor: "transparent"
               PathSvg { path: island.edgeOutline }
             }
@@ -1027,11 +1171,11 @@ Item {
       // change of focus would re-tile two monitors.
       PanelWindow {
         screen: window.screen
-        visible: (window.visible || !root.outputPinned) && root.settings.reserveSpace && !root.barHidden && !window.autoHideCondition
+        visible: (window.visible || !root.outputPinned) && root.settings.reserveSpace && !root.barHidden && !window.autoHideCondition && !window.manuallyHidden
         color: "transparent"
         anchors { top: true; left: true; right: true }
         exclusionMode: ExclusionMode.Normal
-        exclusiveZone: (root.settings.notch ? 0 : 8) + root.clockHeight
+        exclusiveZone: root.islandTop + root.clockHeight
         implicitHeight: exclusiveZone
         // Nothing to click: the island's own window is above it.
         mask: Region {}
@@ -1051,7 +1195,7 @@ Item {
     radius: shape.radius
     opacity: root.surfaceOpen ? 1 : 0
     visible: opacity > 0.01
-    Behavior on opacity { MotionAnimation { theme: root.theme; pace: root.surfaceOpen ? "morph" : "exit"; curve: "fade" } }
+    Behavior on opacity { id: opacityMotion3; MotionAnimation { theme: root.theme; pace: towards(opacityMotion3.targetValue, root.surfaceOpen ? "morph" : "exit"); curve: "fade" } }
   }
 
   // With the notch, a concave corner either side of the island where it
@@ -1066,8 +1210,8 @@ Item {
     y: shape.y
     width: r + 0.5
     height: r
-    property real edgeOpacity: root.surfaceOpen ? 1 : (shape.lifted || shape.isGlanceExpanded) ? 0.6 : 0
-    Behavior on edgeOpacity { MotionAnimation { theme: root.theme; pace: root.surfaceOpen || shape.isGlanceExpanded ? "morph" : "exit"; curve: "fade" } }
+    property real edgeOpacity: (root.surfaceOpen || root.view === "feedback") ? 1 : (shape.lifted || shape.isGlanceExpanded) ? 0.8 : root.theme.isLight ? 0.65 : 0
+    Behavior on edgeOpacity { id: edgeOpacityMotion; MotionAnimation { theme: root.theme; pace: towards(edgeOpacityMotion.targetValue, root.surfaceOpen || root.view === "feedback" || shape.isGlanceExpanded ? "morph" : "exit"); curve: "fade" } }
     // Drawn as the island is, so the two edges antialias alike where they meet.
     preferredRendererType: Shape.CurveRenderer
     ShapePath {
@@ -1087,7 +1231,7 @@ Item {
       visible: opacity > 0.01
       ShapePath {
         strokeWidth: 1
-        strokeColor: root.theme.fill("raised")
+        strokeColor: root.theme.hairline
         fillColor: "transparent"
         PathSvg {
           readonly property real r: ear.r

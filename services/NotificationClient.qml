@@ -35,8 +35,26 @@ Item {
   property var stacks: []
   property bool stacked: false
   onStackedChanged: rebuild()
+  // Claude's and Codex's own notifications (the desktop app's, or the CLIs')
+  // are left out, from the pill and the history, while the agents addon's
+  // live activity already shows its turns and announces when they end.
+  property bool hideClaude: false
+  onHideClaudeChanged: rebuild()
+  function hidden(row) {
+    return hideClaude && (String(row.app || "") === "Claude" || agent(row) === "claude" || fromCodex(row))
+  }
+  // Codex's own: titled Codex, or, sent through the terminal (which titles
+  // it with its own name, as it does any program's), in Codex's words.
+  function fromCodex(row) {
+    if (agent(row) !== "codex") return false
+    return String(row.summary || "") === "Codex"
+      || /^(Agent turn complete|Approval requested|Codex wants to edit|Plan mode prompt|Needs input)|needs your approval\./.test(String(row.body || ""))
+  }
   // A notification new to the feed.
   signal arrived(var row)
+  // The one `last` shows left the feed (dismissed from outside the pill, e.g.
+  // by Omarchy's dismissOne shortcut, which acts on the daemon directly).
+  signal dismissedElsewhere(var row)
 
   onHistoryVisibleChanged: if (historyVisible) refreshHistory()
 
@@ -90,7 +108,10 @@ Item {
     try {
       var parsed = JSON.parse(raw || "{}")
       var rows = Array.isArray(parsed.active) ? parsed.active : []
+      var gone = last && active.some(function(r) { return key(r) === key(last) })
+        && !rows.some(function(r) { return key(r) === key(last) })
       active = rows
+      if (gone) dismissedElsewhere(last)
       rebuild()
       if (!rows.length) return
       // A newer one than any announced, not the older one a dismissal
@@ -99,6 +120,7 @@ Item {
       var stamp = Number(current.shown || current.timestamp || 0)
       if (stamp <= lastStamp) return
       lastStamp = stamp
+      if (hidden(current)) return
       last = current
       arrived(current)
     } catch (e) {
@@ -145,12 +167,13 @@ Item {
     var rows = []
     var seen = {}
     for (var j = 0; j < active.length; j++) {
+      if (hidden(active[j])) continue
       var row = Object.assign({}, active[j])
       row.isActive = true
       seen[key(row)] = true
       rows.push(row)
     }
-    for (var c = 0; c < closed.length; c++) if (!seen[key(closed[c])]) rows.push(closed[c])
+    for (var c = 0; c < closed.length; c++) if (!seen[key(closed[c])] && !hidden(closed[c])) rows.push(closed[c])
     rows.sort(function(a, b) { return Number(b.timestamp || 0) - Number(a.timestamp || 0) })
     history = rows.slice(0, historyLimit)
     var byGroup = {}
@@ -209,5 +232,20 @@ Item {
     closed = closed.filter(function(r) { return key(r) !== rowKey })
     rebuild()
     command(row.isActive ? "dismissKey" : "forgetKey", row)
+  }
+  // A whole folded stack at once: one rebuild, and one process running every
+  // call in turn, since `proc` runs a single command at a time.
+  function dismissAll(rows) {
+    var keys = {}
+    var args = []
+    rows.forEach(function(row) {
+      keys[key(row)] = true
+      args.push(row.isActive ? "dismissKey" : "forgetKey", key(row))
+    })
+    active = active.filter(function(r) { return !keys[key(r)] })
+    closed = closed.filter(function(r) { return !keys[key(r)] })
+    rebuild()
+    proc.command = ["bash", "-c", "while [ $# -gt 1 ]; do omarchy-shell island-notifications \"$1\" \"$2\"; shift 2; done", "dismiss"].concat(args)
+    proc.running = true
   }
 }
