@@ -231,14 +231,48 @@
   // link could be the whole answer). Some cards sit a dozen boxes up.
   const BIG = 'ul, ol, table, pre, [data-im], [data-src-id], [data-artifact-type="map"]';
   const placeCards = new Map();
-  for (const dir of panel.querySelectorAll('a[href*="/maps/dir/"]')) {
-    let card = dir;
+  // A card's stars: the rating's own picture ("Rated 4.6 out of 5…"), just
+  // after its figure. A card can come without any link (no directions, no
+  // site): then it's found by them.
+  // (A product's stars are a product tile's, read as the shelf: not a place.)
+  const stars = [...panel.querySelectorAll("[role=img][aria-label]")]
+    .filter(e => e.previousElementSibling && /^\d[.,]\d$/.test(e.previousElementSibling.textContent.trim())
+      && !e.closest("a[data-pid], [data-ignore-copy]"));
+  // The box round `mark` holding it alone (of those `others` says), the
+  // place's own: as far up as that goes.
+  const placeBox = (mark, others) => {
+    let card = mark;
     for (let up = 0; up < 25; up++) {
       const p = card.parentElement;
-      if (!p || p === panel || p.querySelectorAll('a[href*="/maps/dir/"]').length !== 1 || p.querySelector(BIG) || p.innerText.length > 700) break;
+      if (!p || p === panel || others(p) || p.querySelector(BIG) || p.innerText.length > 700) break;
       card = p;
     }
-    if (placeCards.has(card)) continue;
+    return card;
+  };
+  const dirs = p => p.querySelectorAll('a[href*="/maps/dir/"]').length;
+  for (const dir of panel.querySelectorAll('a[href*="/maps/dir/"]')) readPlace(placeBox(dir, p => dirs(p) !== 1), dir);
+  // A card's top (its photo, name and stars) can sit apart from its links'
+  // box (the photo's tile stops the climb above): the box holding both, its
+  // only stars and directions, is the card, read whole. A card with no
+  // links at all: its stars' own box.
+  const starsIn = p => stars.filter(x => p.contains(x)).length;
+  for (const star of stars) {
+    if ([...placeCards.keys()].some(card => card.contains(star))) continue;
+    let both = null;
+    for (let box = star.parentElement, up = 0; box && box !== panel && up < 25; box = box.parentElement, up++) {
+      if (starsIn(box) !== 1 || dirs(box) > 1 || box.innerText.length > 700) break;
+      if (dirs(box) === 1) { both = box; break }
+    }
+    if (both) {
+      for (const part of [...placeCards.keys()]) if (both.contains(part)) placeCards.delete(part);
+      readPlace(both, both.querySelector('a[href*="/maps/dir/"]'));
+      continue;
+    }
+    const card = placeBox(star, p => dirs(p) > 0 || starsIn(p) !== 1 || !!p.querySelector("a[data-pid]"));
+    if (card.querySelector("img")) readPlace(card, null);
+  }
+  function readPlace(card, dir) {
+    if (placeCards.has(card)) return;
     const anchors = [...card.querySelectorAll("a[href]")];
     const phoneLink = anchors.find(a => /^tel:/.test(a.getAttribute("href")));
     const site = anchors.find(a => a !== dir && a !== phoneLink && a.getAttribute("role") === "link");
@@ -280,7 +314,7 @@
       const raw = lines(card), at = rating ? raw.indexOf(rating) : -1;
       name = at > 0 ? raw[at - 1] : "";
     }
-    if (!name || name === rating) {
+    if ((!name || name === rating) && dir) {
       const to = (dir.getAttribute("href").match(/\/maps\/dir\/+([^/?]+)/) || [])[1] || param(dir.getAttribute("href"), "destination") || "";
       try { name = decodeURIComponent(to.replace(/\+/g, " ")).split(",")[0].trim() } catch (e) { name = "" }
     }
@@ -290,7 +324,7 @@
       name, rating, reviews, category, note: says.join(" "),
       info: facts.slice(1).join(" · ").replace(/^(Aberto|Fechado|Open|Closed|Abierto|Cerrado)(?=\S)/, "$1 · "),
       img: img(card.querySelector("img")), photos: photos.length > 1 ? photos.slice(0, 10) : [],
-      directions: abs(dir.getAttribute("href")), site: site ? abs(site.getAttribute("href")) : "",
+      directions: dir ? abs(dir.getAttribute("href")) : "", site: site ? abs(site.getAttribute("href")) : "",
       phone: phoneLink ? phoneLink.getAttribute("href").replace(/^tel:/, "") : "", phoneLabel: phoneLink ? phoneLink.innerText.trim() : "" });
   }
 

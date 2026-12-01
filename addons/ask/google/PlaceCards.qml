@@ -35,10 +35,12 @@ Column {
       Behavior on scale { MotionAnimation { theme: answer.host.theme; pace: placeMouse.pressed ? "press" : "standard" } }
       // Under the buttons (declared before them), so a button's
       // click is the button's.
-      HoverHandler { id: placeHover; cursorShape: Qt.PointingHandCursor }
+      // (A card without a link, no directions: nothing to open.)
+      HoverHandler { id: placeHover; cursorShape: place.modelData.directions ? Qt.PointingHandCursor : Qt.ArrowCursor }
       MouseArea {
         id: placeMouse
         anchors.fill: parent
+        enabled: !!place.modelData.directions
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         onClicked: answer.openUrl(place.modelData.directions)
