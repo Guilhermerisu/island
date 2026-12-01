@@ -37,9 +37,19 @@ Item {
   readonly property real loading: 240
   readonly property real burst: 2400
   readonly property real waiting: 12
+  // Every frame while it works or bursts; waiting (done, perhaps for half
+  // an hour), a few steps a second: hardly turning anyway, it needn't
+  // redraw the island (and its glow) at the screen's rate.
+  readonly property bool slow: phase === "done" && !finishing.running
   FrameAnimation {
-    running: halo.visible
+    running: halo.visible && !halo.slow
     onTriggered: halo.angle = (halo.angle + halo.speed * frameTime) % 360
+  }
+  Timer {
+    running: halo.visible && halo.slow
+    interval: 250
+    repeat: true
+    onTriggered: halo.angle = (halo.angle + halo.speed * interval / 1000) % 360
   }
   property string lastPhase: ""
   onPhaseChanged: {

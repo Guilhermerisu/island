@@ -90,9 +90,14 @@ Addon {
   // session ended: shown to sign in again).
   readonly property var signedInAccounts: accounts.filter(function(a) { return a.signedIn !== false })
   readonly property bool signedIn: signedInAccounts.length > 0
+  // Kept by its email (Google renumbers its accounts as they sign in and
+  // out: an index would come to mean another one); a number, as earlier
+  // versions kept it, still read as its index.
   readonly property var account: {
-    var picked = Number(addon.option("googleAccount") || 0)
-    return signedInAccounts.filter(function(a) { return a.index === picked })[0] || signedInAccounts[0] || null
+    var picked = String(addon.option("googleAccount") || "")
+    var byEmail = signedInAccounts.filter(function(a) { return a.email === picked })[0]
+    var byIndex = /^\d+$/.test(picked) ? signedInAccounts.filter(function(a) { return a.index === Number(picked) })[0] : null
+    return byEmail || byIndex || signedInAccounts[0] || null
   }
   FileView {
     path: askAddon.profileDir + "/accounts.json"
@@ -137,8 +142,8 @@ Addon {
   // searched again.
   function reopenSignedIn(out) { if (/"signed-in"/.test(out)) reopen() }
   // Google signs out only all accounts at once.
-  function signOut() { host.addons.setOption("ask", "googleAccount", 0); runAccountJob(["--signout"]) }
-  function switchAccount(index) { host.addons.setOption("ask", "googleAccount", index) }
+  function signOut() { host.addons.setOption("ask", "googleAccount", ""); runAccountJob(["--signout"]) }
+  function switchAccount(email) { host.addons.setOption("ask", "googleAccount", email) }
   // One account off the island, at once (several in a row are taken in
   // turn); signing in to it again brings it back. See overview.py --remove.
   function removeAccount(email) {

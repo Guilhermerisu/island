@@ -82,6 +82,14 @@ def emit(result):
     print(json.dumps(result, ensure_ascii=False), flush=True)
 
 
+def account_of(value):
+    """An account as the island names it: its email (Google's authuser
+    takes it as is, and it stays the same account however Google numbers
+    them), or an index (authuser's number); None otherwise."""
+    value = (value or "").strip()
+    return value if value.isdigit() or "@" in value else None
+
+
 def search_url(query, ai=False, account=None):
     params = {"q": query, "udm": "50"} if ai else {"q": query}
     if account:
@@ -691,13 +699,27 @@ def one_address_proxy():
     import socket
     import threading
 
+    import ipaddress
+
+    def public(ip):
+        try:
+            return ipaddress.ip_address(ip.split("%")[0]).is_global
+        except ValueError:
+            return False
+
+    # Only the web's own ports and addresses: anything on this machine can
+    # reach the proxy, and it's no way into the machine or its network.
     def connect(host, port):
+        if port not in (80, 443):
+            return None
         for family in (socket.AF_INET, socket.AF_INET6):
             try:
                 info = socket.getaddrinfo(host, port, family, socket.SOCK_STREAM)
             except OSError:
                 continue
             for *_, addr in info:
+                if not public(addr[0]):
+                    continue
                 try:
                     return socket.create_connection(addr[:2], timeout=10)
                 except OSError:
@@ -709,7 +731,9 @@ def one_address_proxy():
         socks = [a, b]
         try:
             while True:
-                ready, _, _ = select.select(socks, [], [], 60)
+                # (Idle that long, it's dead: longer than any answer Google
+                # can be quiet through, an image being made.)
+                ready, _, _ = select.select(socks, [], [], 600)
                 if not ready:
                     return
                 for sock in ready:
@@ -780,6 +804,20 @@ def one_address_proxy():
     return one_address_proxy.port
 
 
+def system_proxy():
+    """Whether the user has a proxy set (the environment's, or the desktop's
+    settings): the web views then go through it as WebKit would, not
+    one_address_proxy (which connects directly)."""
+    if any(os.environ.get(k) for k in ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")):
+        return True
+    try:
+        from gi.repository import Gio
+        schema = Gio.SettingsSchemaSource.get_default().lookup("org.gnome.system.proxy", True)
+        return bool(schema) and Gio.Settings.new("org.gnome.system.proxy").get_string("mode") != "none"
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def webkit_context(WebKit2):
     """A profile of the island's own that keeps its cookies between searches,
     like any browser coming back to a site (a brand-new visitor every time
@@ -789,9 +827,11 @@ def webkit_context(WebKit2):
     os.makedirs(profile, mode=0o700, exist_ok=True)
     data = WebKit2.WebsiteDataManager(base_data_directory=profile, base_cache_directory=os.path.join(profile, "cache"))
     data.get_cookie_manager().set_persistent_storage(os.path.join(profile, "cookies.sqlite"), WebKit2.CookiePersistentStorage.SQLITE)
-    # Out by one address only (see one_address_proxy).
-    data.set_network_proxy_settings(WebKit2.NetworkProxyMode.CUSTOM,
-                                    WebKit2.NetworkProxySettings.new("http://127.0.0.1:%d" % one_address_proxy(), None))
+    # Out by one address only (see one_address_proxy), unless the user's
+    # own proxy is set: theirs, as any page.
+    if not system_proxy():
+        data.set_network_proxy_settings(WebKit2.NetworkProxyMode.CUSTOM,
+                                        WebKit2.NetworkProxySettings.new("http://127.0.0.1:%d" % one_address_proxy(), None))
     context = WebKit2.WebContext(website_data_manager=data)
     context.set_cache_model(WebKit2.CacheModel.DOCUMENT_VIEWER)
     return context
@@ -1036,6 +1076,37 @@ def profile_cookies(host):
                      and (not expiry or expiry > now))
 
 
+def write_json(path, value):
+    """Written whole or not at all: the island watches these files, and a
+    half-written one would read as no accounts."""
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w") as f:
+        json.dump(value, f)
+    os.replace(tmp, path)
+
+
+class accounts_lock:
+    """Held while the account files change (a sign-in and a removal can run
+    at once: neither undoes the other). Taken again inside, it's the same
+    hold."""
+    depth = 0
+    file = None
+
+    def __enter__(self):
+        if accounts_lock.depth == 0:
+            os.makedirs(profile_dir(), mode=0o700, exist_ok=True)
+            accounts_lock.file = open(os.path.join(profile_dir(), "accounts.lock"), "w")
+            fcntl.flock(accounts_lock.file, fcntl.LOCK_EX)
+        accounts_lock.depth += 1
+        return self
+
+    def __exit__(self, *_):
+        accounts_lock.depth -= 1
+        if accounts_lock.depth == 0:
+            accounts_lock.file.close()
+            accounts_lock.file = None
+
+
 def removed_path():
     return os.path.join(profile_dir(), "removed.json")
 
@@ -1050,8 +1121,7 @@ def removed_accounts():
 
 
 def keep_removed(emails):
-    with open(removed_path(), "w") as f:
-        json.dump(sorted(emails), f)
+    write_json(removed_path(), sorted(emails))
 
 
 def google_accounts():
@@ -1085,22 +1155,27 @@ def google_accounts():
 def save_accounts(accounts):
     """The island's accounts (Google's, but those removed from the island),
     with their photos saved beside the profile, kept in accounts.json."""
-    removed = removed_accounts()
-    accounts = [a for a in accounts if a["email"] not in removed]
-    folder = os.path.join(profile_dir(), "photos")
-    shutil.rmtree(folder, ignore_errors=True)
-    os.makedirs(folder, mode=0o700, exist_ok=True)
-    for a in accounts:
-        # The photo at 128px (its address names the size: …/s48-c/photo.jpg).
-        data = fetch(re.sub(r"/s\d+(-c)?/", "/s128-c/", a["photo"]), 512 << 10) if a["photo"] else None
-        a["photo"] = ""
-        if data:
-            a["photo"] = os.path.join(folder, "%d" % a["index"])
-            with open(a["photo"], "wb") as f:
-                f.write(data)
-    with open(os.path.join(profile_dir(), "accounts.json"), "w") as f:
-        json.dump({"accounts": accounts}, f)
-    return accounts
+    # The photos at 128px (their address names the size: …/s48-c/photo.jpg),
+    # fetched before the files are touched.
+    photos = [fetch(re.sub(r"/s\d+(-c)?/", "/s128-c/", a["photo"]), 512 << 10) if a["photo"] else None
+              for a in accounts]
+    with accounts_lock():
+        removed = removed_accounts()
+        folder = os.path.join(profile_dir(), "photos")
+        shutil.rmtree(folder, ignore_errors=True)
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        kept = []
+        for a, data in zip(accounts, photos):
+            if a["email"] in removed:
+                continue
+            a["photo"] = ""
+            if data:
+                a["photo"] = os.path.join(folder, "%d" % a["index"])
+                with open(a["photo"], "wb") as f:
+                    f.write(data)
+            kept.append(a)
+        write_json(os.path.join(profile_dir(), "accounts.json"), {"accounts": kept})
+    return kept
 
 
 def list_accounts():
@@ -1109,18 +1184,21 @@ def list_accounts():
 
 def remove_account(email):
     """Takes one account off the island: Google signs out only all accounts
-    at once, so this one stays signed in to the island's profile, unused;
-    signing in to it again (Add account) brings it back. At once, without
-    asking Google."""
-    keep_removed(removed_accounts() | {email})
-    try:
-        with open(os.path.join(profile_dir(), "accounts.json")) as f:
-            accounts = json.load(f).get("accounts", [])
-    except (OSError, ValueError):
-        accounts = []
-    accounts = [a for a in accounts if a.get("email") != email]
-    with open(os.path.join(profile_dir(), "accounts.json"), "w") as f:
-        json.dump({"accounts": accounts}, f)
+    at once, so while others stay, this one stays signed in to the island's
+    profile, hidden and unused; signing in to it again (Add account) brings
+    it back. The last one signed in taken off signs the profile out
+    altogether (nothing of it is left signed in)."""
+    with accounts_lock():
+        keep_removed(removed_accounts() | {email})
+        try:
+            with open(os.path.join(profile_dir(), "accounts.json")) as f:
+                accounts = json.load(f).get("accounts", [])
+        except (OSError, ValueError):
+            accounts = []
+        accounts = [a for a in accounts if a.get("email") != email]
+        write_json(os.path.join(profile_dir(), "accounts.json"), {"accounts": accounts})
+    if not any(a.get("signedIn") is not False for a in accounts):
+        return sign_out()
     return accounts
 
 
@@ -1181,19 +1259,31 @@ def sign_in(query, email=""):
         # adds none for an account already in the profile) those removed.
         new = {a["email"] for a in listed} - before
         named = [a["email"] for a in listed if a["index"] == seen["authuser"]]
-        removed = removed_accounts()
-        if email:
-            removed.discard(email)
-        elif named:
-            removed -= set(named)
-        elif new:
-            removed -= new
-        else:
-            removed = set()
-        keep_removed(removed)
+        with accounts_lock():
+            removed = removed_accounts()
+            if email:
+                removed.discard(email)
+            elif named:
+                removed -= set(named)
+            elif new:
+                removed -= new
+            else:
+                removed = set()
+            keep_removed(removed)
     accounts = save_accounts(listed)
     emit({"state": "signed-in" if seen["done"] else "closed", "accounts": accounts})
     return 0
+
+
+ATTACH_MAX = 20 << 20                # a file put to Google (sent whole: see attached)
+
+
+def attachable(path):
+    """Whether a file can go with a question: there, and not over ATTACH_MAX."""
+    try:
+        return os.path.isfile(path) and os.path.getsize(path) <= ATTACH_MAX
+    except OSError:
+        return False
 
 
 def attached(path):
@@ -1719,7 +1809,7 @@ def read_answer(query, light, account, url, view=None, images=(), thread=None):
                 continue
             pictures = []
             if isinstance(said, dict):
-                pictures = [p for p in said.get("pictures") or [] if isinstance(p, str) and os.path.isfile(p)][:10]
+                pictures = [p for p in said.get("pictures") or [] if isinstance(p, str) and attachable(p)][:10]
                 said = said.get("text") or ""
             words = str(said)
             if pictures:
@@ -1954,24 +2044,32 @@ for (let step = 0; !row && box && step < 60; step++) {
   if (box.scrollTop === before) break;
 }
 if (!row) return "not found";
-const item = row.closest("[role=listitem]") || row.parentElement.parentElement;
+// (Only the row's own list item, holding this one conversation: never a
+// wider box, whose buttons could be another conversation's.)
+const item = row.closest("[role=listitem]");
+if (!item || item.querySelectorAll("[data-thread-id]").length !== 1) return "no row";
 row.scrollIntoView({ block: "center" });
 await sleep(200);
-const options = [...item.querySelectorAll("button")].find(b => b !== row && !row.contains(b));
+const options = [...item.querySelectorAll("button")].find(b => b !== row && !row.contains(b)
+  && (b.hasAttribute("aria-haspopup") || b.hasAttribute("aria-expanded")));
 if (!options) return "no options";
 options.click();
 let menu = [];
 for (let t = 0; t < 20 && !menu.length; t++) { await sleep(100); menu = [...document.querySelectorAll("[role=menuitem]")].filter(e => e.getBoundingClientRect().width > 0); }
 if (!menu.length) return "no menu";
-menu[menu.length - 1].click();
+// Delete, by its name (in the page's language) where it has one; the last
+// item (where Google keeps it) otherwise. The same for the dialog's button.
+const named = e => (e.getAttribute("aria-label") || "") + " " + e.textContent;
+const deleteWords = /delet|exclu|elimin|supprim|lösch|usuń|удал|削除|删除|삭제/i;
+const pick = list => list.find(e => deleteWords.test(named(e))) || list[list.length - 1];
+pick(menu).click();
 let dialog = null;
 for (let t = 0; t < 20 && !dialog; t++) {
   await sleep(100);
   dialog = [...document.querySelectorAll("[role=dialog], [role=alertdialog]")].filter(d => d.getBoundingClientRect().width > 0 && d.querySelector("button")).pop();
 }
 if (!dialog) return "no dialog";
-const buttons = [...dialog.querySelectorAll("button")].filter(b => b.getBoundingClientRect().width > 0);
-buttons[buttons.length - 1].click();
+pick([...dialog.querySelectorAll("button")].filter(b => b.getBoundingClientRect().width > 0)).click();
 for (let t = 0; t < 30; t++) { await sleep(100); if (!find()) return "deleted"; }
 return "still there";
 """
@@ -2176,10 +2274,12 @@ def main(argv):
         args = args[1:]
         account = None
         if args[:1] == ["--account"] and len(args) > 1:
-            account = args[1] if args[1].isdigit() else None
+            account = account_of(args[1])
             args = args[2:]
         light = args[:1] == ["--light"]
         if args[:1] in (["--light"], ["--dark"]):
+            args = args[1:]
+        if args[:1] == ["--"]:
             args = args[1:]
         return verify(" ".join(args).strip(), light, account)
     if args[:1] == ["--signin"]:
@@ -2200,7 +2300,7 @@ def main(argv):
     # Deleted on Google, with no conversation's page open to do it on: its
     # id, then any more on stdin (one a line, till "done"), on one page.
     if args[:1] == ["--forget"] and len(args) > 2:
-        account = args[1] if args[1].isdigit() else None
+        account = account_of(args[1])
         home = "https://www.google.com/search?" + urllib.parse.urlencode(dict({"udm": "50"}, **({"authuser": account} if account is not None else {})))
         forget_threads(home, args[2])
         return 0
@@ -2223,7 +2323,7 @@ def main(argv):
               "type": kind, "preview": preview})
         return 0
     if args[:1] == ["--threads"]:
-        account = args[1] if len(args) > 1 and args[1].isdigit() else None
+        account = account_of(args[1]) if len(args) > 1 else None
         count = args[2] if len(args) > 2 and args[2].isdigit() else "10"
         home = "https://www.google.com/search?" + urllib.parse.urlencode(dict({"udm": "50"}, **({"authuser": account} if account is not None else {})))
         try:
@@ -2237,8 +2337,13 @@ def main(argv):
     # colours, match).
     account, light, images, thread = None, False, [], None
     while args[:1] and args[0].startswith("--"):
+        # The question after "--", whatever it starts with ("--force in
+        # git?" is a question, not an option).
+        if args[0] == "--":
+            args = args[1:]
+            break
         if args[0] == "--account" and len(args) > 1:
-            account = args[1] if args[1].isdigit() else None
+            account = account_of(args[1])
             args = args[2:]
             continue
         # One of the account's conversations, opened whole (its id: see
@@ -2249,7 +2354,7 @@ def main(argv):
             continue
         # Pictures asked about along with the words (up to 10).
         if args[0] == "--image" and len(args) > 1:
-            if len(images) < 10 and os.path.isfile(args[1]):
+            if len(images) < 10 and attachable(args[1]):
                 images.append(args[1])
             args = args[2:]
             continue

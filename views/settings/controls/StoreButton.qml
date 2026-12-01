@@ -13,7 +13,7 @@ Rectangle {
   property string label: ""
   property string glyph: "󰐕"
   signal clicked()
-  implicitWidth: Math.max(button.added ? 64 : 72, label.implicitWidth + (button.added ? 24 : 32))
+  implicitWidth: Math.max(button.added ? 64 : 72, labelRow.implicitWidth + (button.added ? 24 : 32))
   implicitHeight: button.added ? 26 : 30
   radius: height / 2
   color: button.added ? Qt.rgba(0.46, 0.46, 0.5, buttonMouse.containsMouse ? 0.24 : 0.14)
@@ -22,7 +22,7 @@ Rectangle {
   opacity: !enabled ? 0.4 : buttonMouse.pressed ? 0.5 : 1
   Behavior on opacity { id: opacityMotion; MotionAnimation { theme: button.view.host.theme; pace: towards(opacityMotion.targetValue, buttonMouse.pressed ? "press" : "fade") } }
   Row {
-    id: label
+    id: labelRow
     anchors.centerIn: parent
     spacing: 6
     Text {

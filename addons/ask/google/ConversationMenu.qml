@@ -300,13 +300,24 @@ Item {
             width: 28
             height: 28
             radius: 6
-            glyph: "󰆴"
-            label: "Delete from Google"
+            id: deleteButton
+            // (Deleted for good: a first click arms it, a second within
+            // a few seconds deletes; the pointer leaving the row disarms.)
+            property bool armed: false
+            glyph: armed ? "󰄬" : "󰆴"
+            label: armed ? "Click again to delete from Google" : "Delete from Google"
             danger: true
-            opacity: rowHover.hovered && !row.going ? 1 : 0
+            color: armed ? conversations.theme.withAlpha(conversations.theme.system.red, 0.18) : lit ? theme.wellHover : "transparent"
+            opacity: (rowHover.hovered || armed) && !row.going ? 1 : 0
             visible: opacity > 0
             Behavior on opacity { MotionAnimation { theme: conversations.theme; pace: "quick"; curve: "fade" } }
-            onClicked: conversations.answer.forgetThread(row.model.id)
+            Timer { id: disarm; interval: 3000; onTriggered: deleteButton.armed = false }
+            Connections { target: rowHover; function onHoveredChanged() { if (!rowHover.hovered) deleteButton.armed = false } }
+            onClicked: {
+              if (!armed) { armed = true; disarm.restart(); return }
+              armed = false
+              conversations.answer.forgetThread(row.model.id)
+            }
           }
         }
       }

@@ -1026,10 +1026,11 @@ Item {
               // Something in the background ringing the island: shown by a
               // click on the clock (in place of the control center), the
               // clock alone or in a live activity's middle; the rest of a
-              // live activity keeps its own click.
-              if (root.addons.halo && root.view === "rest" && island.onClock(mouse)) root.addons.halo.haloClicked()
+              // live activity keeps its own click. (Setup, still to do,
+              // keeps its pill's click first.)
+              if (root.view === "rest" && root.setup.needsSetup && !island.activePill) root.setup.pillClicked()
+              else if (root.addons.halo && root.view === "rest" && island.onClock(mouse)) root.addons.halo.haloClicked()
               else if (island.activePill) island.activePill.clicked(mouse)
-              else if (root.view === "rest" && root.setup.needsSetup) root.setup.pillClicked()
               else root.view = "controls"
             }
           }

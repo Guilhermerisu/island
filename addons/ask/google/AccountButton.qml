@@ -142,12 +142,12 @@ Item {
           Repeater {
             // The one in use first.
             model: account.ask.account
-              ? [account.ask.account].concat(account.ask.accounts.filter(function(a) { return a.index !== account.ask.account.index }))
+              ? [account.ask.account].concat(account.ask.accounts.filter(function(a) { return a.email !== account.ask.account.email }))
               : account.ask.accounts
             delegate: Rectangle {
               id: row
               required property var modelData
-              readonly property bool current: account.ask.account && account.ask.account.index === modelData.index
+              readonly property bool current: !!account.ask.account && account.ask.account.email === modelData.email
               // Remembered, its session ended: dimmed, a click signs in again.
               readonly property bool out: modelData.signedIn === false
               width: accountRows.width
@@ -198,7 +198,7 @@ Item {
                 onClicked: {
                   account.menuOpen = false
                   if (row.out) account.ask.signInAs(row.modelData.email)
-                  else if (!row.current) account.ask.switchAccount(row.modelData.index)
+                  else if (!row.current) account.ask.switchAccount(row.modelData.email)
                 }
               }
               // Off the island (the menu stays open, for another): shown
@@ -212,7 +212,10 @@ Item {
                 height: 28
                 radius: 6
                 glyph: "󰍃"
-                label: "Remove from the island"
+                // (Google signs out only every account at once: one of
+                // several is hidden, still signed in here; the last one
+                // signs the island out.)
+                label: account.ask.signedInAccounts.length > 1 ? "Hide from the island (still signed in here)" : "Sign out of the island"
                 danger: true
                 opacity: rowHover.hovered ? 1 : 0
                 visible: opacity > 0

@@ -480,7 +480,7 @@ Item {
   function start(q) {
     var wasHub = hub
     hub = false
-    searchedAs = ask.account ? ask.account.index : -1
+    searchedAs = ask.account ? ask.account.email : ""
     question = String(q || "").trim()
     clear()
     asked = question
@@ -523,6 +523,7 @@ Item {
   ClipboardPicture {
     id: replyPaste
     onPasted: function(path) { if (answer.replyImages.length < 10) answer.replyImages = answer.replyImages.concat([path]) }
+    onNoPicture: replyField.paste()
   }
   // Files attached from the user's own file chooser (the system's, through
   // its portal: whichever they have), from the reply box's clip: pictures
@@ -541,8 +542,8 @@ Item {
   // once it shows: floated, 1100×720 (less on a small screen), centred.
   Process {
     id: chooserFit
-    command: ["sh", "-c", 'for i in $(seq 50); do hyprctl clients -j | grep -q \'"title": "Attach files"\' && break; sleep 0.1; done; '
-      + 'w="title:^(Attach files)$"; '
+    command: ["sh", "-c", 'for i in $(seq 50); do hyprctl clients -j | grep -q \'"title": "Island - Attach files"\' && break; sleep 0.1; done; '
+      + 'w="title:^(Island - Attach files)$"; '
       + 'hyprctl dispatch "hl.dsp.window.float({ action = \\"on\\", window = \\"$w\\" })" >/dev/null; '
       + 'hyprctl dispatch "hl.dsp.window.resize({ x = 1100, y = 720, relative = false, window = \\"$w\\" })" >/dev/null; '
       + 'hyprctl dispatch "hl.dsp.window.center({ window = \\"$w\\" })" >/dev/null']
@@ -788,7 +789,7 @@ Item {
       command = ["python3", ask.overviewScript]
         .concat(accountArgs())
         .concat([].concat.apply([], (ask.questionImages || []).map(function(f) { return ["--image", f] })))
-        .concat([host.theme.isLight ? "--light" : "--dark", question])
+        .concat([host.theme.isLight ? "--light" : "--dark", "--", question])
     } else if (provider.cli === "claude") {
       var claudeModel = String(ask.claudeModel || "haiku")
       command = ["claude", "-p",
@@ -819,9 +820,11 @@ Item {
   // that one is moved toward the island's text colour, step by step, only
   // until it reads (WCAG's 3:1 for highlighted text), so it keeps its hue.
   // The account searches go as, for overview.py: its --account argument
-  // (none signed out), and its index (the first one's when there's none).
-  function accountArgs() { return ask.signedIn && ask.account ? ["--account", String(ask.account.index)] : [] }
-  function accountIndex() { return ask.account ? String(ask.account.index) : "0" }
+  // (none signed out), and the account itself (the first one when there's
+  // none): its email, which Google's authuser takes and which stays that
+  // account however Google numbers them.
+  function accountArgs() { return ask.signedIn && ask.account ? ["--account", accountIndex()] : [] }
+  function accountIndex() { return ask.account ? String(ask.account.email || ask.account.index) : "0" }
   function readable(colour) {
     var theme = host.theme, c = Qt.color(colour)
     for (var k = 0; k < 12 && theme.contrastRatio(c, theme.background) < 3; k++)
@@ -1363,7 +1366,7 @@ Item {
     function onMenuOpenChanged() {
       if (conversationMenu.menuOpen && !answer.threads.length && !answer.pageOpen && answer.ask.signedIn && !threadsJob.running) {
         answer.threadsLoading = true
-        threadsJob.command = ["python3", answer.ask.overviewScript, "--threads"].concat(answer.ask.account ? [String(answer.ask.account.index)] : [])
+        threadsJob.command = ["python3", answer.ask.overviewScript, "--threads"].concat(answer.ask.account ? [answer.accountIndex()] : [])
         threadsJob.running = true
       }
     }
@@ -1376,7 +1379,7 @@ Item {
     id: verifier
     command: ["python3", answer.ask.overviewScript, "--verify"]
       .concat(answer.accountArgs())
-      .concat([answer.host.theme.isLight ? "--light" : "--dark", answer.question])
+      .concat([answer.host.theme.isLight ? "--light" : "--dark", "--", answer.question])
     stdout: SplitParser {
       onRead: function(line) {
         var result
@@ -1536,9 +1539,9 @@ Item {
   // Searched again as another account; one picked while the account menu
   // is open (the one in use taken off) once it closes, so nothing jumps
   // under it.
-  property int searchedAs: -1
+  property string searchedAs: ""
   function followAccount() {
-    var now = ask.account ? ask.account.index : -1
+    var now = ask.account ? ask.account.email : ""
     if (now === searchedAs || accountButton.menuOpen) return
     searchedAs = now
     if (active && google && question) start(question)
@@ -2697,11 +2700,14 @@ Item {
           font.family: answer.host.theme.textFontFamily
           font.pixelSize: answer.host.theme.size.title3
           onCursorRectangleChanged: fieldView.show(cursorRectangle)
-          // (A picture pasted: taken alongside; the text paste goes on as
-          // ever.)
+          // (Ctrl+V: a picture in the clipboard is taken as one, its text
+          // left; without one, the text pasted as ever: see replyPaste.)
           Keys.onPressed: function(event) {
-            if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_V && answer.google)
+            if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_V && answer.google && !replyBar.held) {
               replyPaste.paste()
+              event.accepted = true
+              return
+            }
             event.accepted = false
           }
           // Enter sends; Shift+Enter, a new line.

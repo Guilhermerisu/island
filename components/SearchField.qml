@@ -20,6 +20,7 @@ Rectangle {
   ClipboardPicture {
     id: picturePaste
     onPasted: function(path) { if (field.host.searchImages.length < 10) field.host.searchImages = field.host.searchImages.concat([path]) }
+    onNoPicture: input.paste()
   }
 
   function clear() { input.text = "" }
@@ -65,9 +66,13 @@ Rectangle {
     font.pixelSize: field.host.theme.px(14)
     clip: true
     Keys.onPressed: function(event) {
-      // (A picture pasted: taken alongside; the text paste goes on as ever.)
-      if (field.takesImages && (event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_V)
+      // (Ctrl+V: a picture in the clipboard taken as one, its text left;
+      // without one, the text pasted as ever: see picturePaste.)
+      if (field.takesImages && (event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_V) {
         picturePaste.paste()
+        event.accepted = true
+        return
+      }
       field.keyPressed(event)
     }
     // Starts clear of the caret (1 px wide at the text's start) so the
