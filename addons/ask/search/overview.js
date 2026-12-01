@@ -106,7 +106,10 @@
 
   // --- Helpers ---------------------------------------------------------------
   const abs = h => { try { return h ? new URL(h, location.href).href : "" } catch (e) { return "" } };
-  const img = i => i ? (i.getAttribute("data-src") || i.currentSrc || i.src || "") : "";
+  // (A picture Google loads later, when it comes into view, holds a tiny
+  // stand-in till then: its own address is in data-sfc-pl.)
+  const deferred = i => i.hasAttribute("data-deferred") && ((i.getAttribute("data-sfc-pl") || "").match(/https:\/\/[^"\s\]]+/) || [""])[0];
+  const img = i => i ? (i.getAttribute("data-src") || deferred(i) || i.currentSrc || i.src || "") : "";
   // (Google's word joiners, after formulas in a line, go: see the formulas.)
   const tidy = t => t.replace(/\u2060/g, "").replace(/\s+/g, " ").replace(/\s+([.,;:!?)])/g, "$1").replace(/\(\s+/g, "(").trim();
   const esc = t => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
