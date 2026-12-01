@@ -725,6 +725,14 @@ Item {
           interval: 400
           onTriggered: window.edgeRevealed = false
         }
+        // A revealed island stays while the pointer is on the edge strip, the
+        // island, or a capsule beside it (they reach past the strip).
+        readonly property bool revealHeld: revealHover.hovered || islandPointerHover.hovered
+          || (hoverCapsules && hoverCapsules.shown && hoverCapsules.hovered)
+        onRevealHeldChanged: {
+          if (revealHeld) edgeLeaveTimer.stop()
+          else if (window.edgeRevealed) edgeLeaveTimer.restart()
+        }
 
         readonly property bool isEffectivelyHidden: (root.barHidden || autoHideCondition)
           && (root.view === "rest" || hasScreensaver)
@@ -798,6 +806,9 @@ Item {
 
         Item {
           id: revealStrip
+          // Under the capsules (z -1), which it overlaps once revealed, so
+          // it doesn't take their hover.
+          z: -2
           anchors.top: parent.top
           anchors.horizontalCenter: parent.horizontalCenter
           width: Math.max(island.width + 80, 260)
@@ -809,14 +820,7 @@ Item {
 
           HoverHandler {
             id: revealHover
-            onHoveredChanged: {
-              if (hovered) {
-                edgeLeaveTimer.stop()
-                window.edgeRevealed = true
-              } else {
-                if (!islandPointerHover.hovered) edgeLeaveTimer.restart()
-              }
-            }
+            onHoveredChanged: if (hovered) window.edgeRevealed = true
           }
         }
 
@@ -979,16 +983,7 @@ Item {
           // With the notch the island hangs from the top edge, so it scales from there.
           transformOrigin: root.settings.notch ? Item.Top : Item.Center
           HoverHandler { id: clockHover; enabled: root.view === "rest" }
-          HoverHandler {
-            id: islandPointerHover
-            onHoveredChanged: {
-              if (hovered) {
-                edgeLeaveTimer.stop()
-              } else {
-                if (window.edgeRevealed && !revealHover.hovered) edgeLeaveTimer.restart()
-              }
-            }
-          }
+          HoverHandler { id: islandPointerHover }
           // The black itself is the squircle below; the Rectangle only keeps
           // the radius and clipping the pills and views rely on.
           color: "transparent"
