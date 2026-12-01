@@ -29,20 +29,27 @@ Column {
   // further each click, shown only when there's more that way.
   component Strip: Item {
     id: strip
-    property alias model: row.model
-    property alias delegate: row.delegate
+    property alias model: items.model
+    property alias delegate: items.delegate
     property real itemWidth: 62
     property real gap: 0
     // Its arrows beside it, not over its items (the hours' row).
     property bool arrowsOutside: false
-    readonly property alias list: row
-    ListView {
+    // (Its items all laid out, so its width is exact: a list view's is
+    // guessed from the items it has made, and paged past its end.)
+    Flickable {
       id: row
       anchors.fill: parent
-      orientation: ListView.Horizontal
-      spacing: strip.gap
+      contentWidth: itemRow.width
+      contentHeight: height
       clip: true
       interactive: false
+      Row {
+        id: itemRow
+        height: row.height
+        spacing: strip.gap
+        Repeater { id: items }
+      }
       readonly property real maxX: Math.max(0, contentWidth - width)
       readonly property real step: strip.itemWidth + strip.gap
       function glide(to) {
@@ -51,8 +58,11 @@ Column {
         glider.start()
       }
       MotionAnimation { id: glider; target: row; property: "contentX"; theme: weather.theme; pace: "morph"; curve: "morph" }
-      // (Back to its start when it's read anew: another day's hours.)
-      onModelChanged: contentX = 0
+    }
+    // (Back to its start when it's read anew: another day's hours.)
+    Connections {
+      target: items
+      function onModelChanged() { glider.stop(); row.contentX = 0 }
     }
     Repeater {
       model: [-1, 1]
@@ -64,7 +74,7 @@ Column {
         width: 28
         height: 28
         radius: 14
-        x: strip.arrowsOutside ? (modelData < 0 ? -width - 6 : strip.width + 6) : (modelData < 0 ? -6 : strip.width - width + 6)
+        x: strip.arrowsOutside ? (modelData < 0 ? -width - 8 : strip.width + 8) : (modelData < 0 ? -6 : strip.width - width + 6)
         anchors.verticalCenter: parent.verticalCenter
         color: arrowMouse.containsMouse ? weather.theme.solid("stronger") : weather.theme.solid("raised")
         border.width: 1
@@ -152,7 +162,7 @@ Column {
       // The hours' row between its arrows (just room for them at its
       // sides), whole hours filling it, each about 62 wide; what's above it
       // lined up with them, from the first hour's icon to the last one's.
-      readonly property real rowX: 34
+      readonly property real rowX: 46
       readonly property real rowWidth: width - 2 * rowX
       readonly property int hours: Math.max(1, Math.round(rowWidth / 62))
       readonly property real hourWidth: rowWidth / hours
