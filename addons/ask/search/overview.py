@@ -1484,7 +1484,10 @@ def read_answer(query, light, account, url, view=None, images=(), thread=None):
                 poll["told"] = note
                 emit({"state": "generating", "thinking": True,
                       "blocks": [{"kind": "making", "text": "", "cites": []}], "url": url})
-            if poll["waited"] > (TIMEOUT_MAKING / 0.15 if poll["thinking"] else 80):
+            # (No box yet: AI Mode always sets one out, sometimes late;
+            # waited on as long as any search (see time_up), never taken
+            # for a search without an answer.)
+            if poll["thinking"] and poll["waited"] > TIMEOUT_MAKING / 0.15:
                 finish(result)
 
     def tick():

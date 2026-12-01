@@ -965,7 +965,15 @@
   // (A graph's frame has a busy box beside it, or around it: not a quiz;
   // nor, before its frame's in, an empty one: a quiz's says it's loading.)
   const byGraph = box => !!(box.parentElement && box.parentElement.querySelector('iframe[src*="usercontent.goog"]'));
-  const pushMaking = box => { if (!quizRoots.size && !mapBoxes.has(box) && !byGraph(box) && box.textContent.trim() && !box.querySelector('[data-artifact-type="map"]')) push({ kind: "quiz", text: "", title: "", total: 0, loading: true, questions: [] }) };
+  // An empty one, shown and a graph's height, with no map in it: a graph
+  // Google's still drawing (its frame comes in last, sometimes after its
+  // words are done): its place held, the island drawing it from the
+  // formula meanwhile (see the graphs' formulas below).
+  const pushMaking = box => {
+    if (quizRoots.size || mapBoxes.has(box) || byGraph(box) || box.querySelector('[data-artifact-type="map"], [id^="aim-img-"]') || box.closest('[id^="aim-img-"]')) return;
+    if (box.textContent.trim()) push({ kind: "quiz", text: "", title: "", total: 0, loading: true, questions: [] });
+    else if (box.checkVisibility() && box.getBoundingClientRect().height > 200) push({ kind: "graph", loading: true });
+  };
   // A box skipped whole (buttons' labels, hidden ones) can hold a quiz.
   const quizzesIn = n => {
     for (const root of quizRoots) if (root !== n && n.contains(root)) pushQuiz(root);

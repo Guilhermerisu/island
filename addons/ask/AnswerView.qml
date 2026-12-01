@@ -965,7 +965,8 @@ Item {
       links = result.links || []
       setBlocks(result.blocks || [])
     } else if (result.state === "none") {
-      text = "No AI Overview for this search."
+      text = "Google didn't answer this one."
+      canRetry = true
     } else if (result.state === "timeout" || result.state === "failed") {
       // Google didn't answer (it gave up, or said so: its own words then).
       text = result.message || "Couldn't answer this one."
