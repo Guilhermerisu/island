@@ -2901,6 +2901,9 @@ Item {
               var picked = answer.selection.trim()
               answer.clearSelection()
               if (pillButton.modelData.act === "copy") answer.copyText(picked)
+              // (Asked on in the conversation, as a reply; an AI's answer,
+              // a conversation of its own: asked anew.)
+              else if (answer.google) answer.reply(picked, [])
               else { answer.ask.question = picked; answer.ask.questionImages = []; answer.start(picked) }
             }
           }
