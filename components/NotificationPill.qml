@@ -90,7 +90,7 @@ IslandPill {
     radius: height / 2
     color: host.theme.accent
     border.width: 2
-    border.color: host.theme.background
+    border.color: host.theme.isLiquidGlass ? host.theme.hairline : host.theme.background
     Text {
       id: stackCount
       anchors.centerIn: parent

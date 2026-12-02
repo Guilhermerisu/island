@@ -64,7 +64,7 @@ Item {
     anchors.fill: parent
     anchors.margins: pill.rim
     radius: height / 2
-    color: pill.theme.background
+    color: pill.theme.isLiquidGlass ? pill.theme.popoverSurface : pill.theme.background
     clip: true
     Rectangle {
       anchors.fill: parent

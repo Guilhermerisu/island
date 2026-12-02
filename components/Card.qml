@@ -15,5 +15,5 @@ Rectangle {
     GradientStop { position: 1; color: view.host.theme.solid("quiet") }
   }
   border.width: 1
-  border.color: flat ? view.edge : view.host.theme.fill("subtle")
+  border.color: flat ? view.edge : (view.host.theme.isLiquidGlass ? view.host.theme.hairline : view.host.theme.fill("subtle"))
 }

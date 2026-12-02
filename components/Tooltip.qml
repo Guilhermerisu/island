@@ -54,7 +54,7 @@ Item {
     width: label.width + 16
     height: label.height + 8
     radius: 6
-    color: tip.theme.well
+    color: tip.theme.isLiquidGlass ? tip.theme.popoverSurface : tip.theme.well
     border.width: 1
     border.color: tip.theme.hairline
     // Centered on the button, kept on screen.

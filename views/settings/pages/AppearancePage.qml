@@ -89,6 +89,85 @@ ColumnLayout {
 
   SettingsGroup {
     view: page.view
+    title: "Liquid Glass"
+    SettingsRow {
+      view: page.view
+      icon: "󰂵"
+      iconTint: page.system.cyan
+      label: "Liquid Glass"
+      detail: "Translucent optical glass with live Hyprland blur, works with Dark, Light, and Theme"
+      keywords: "glass frost blur translucent tahoe liquid"
+      last: !page.settings.liquidGlass
+      SettingsSwitch {
+        view: page.view
+        checked: !!page.settings.liquidGlass
+        onToggled: function(on) { page.settings.liquidGlass = on }
+      }
+    }
+    SettingsRow {
+      view: page.view
+      visible: !!page.settings.liquidGlass
+      searchable: !!page.settings.liquidGlass
+      icon: "󰌶"
+      iconTint: page.system.blue
+      label: "Glass effect"
+      detail: "Dynamic tracks the pointer with a specular rim; Static keeps fixed optical lighting for lower GPU usage"
+      keywords: "glass dynamic static reactive specular pointer gpu"
+      SettingsSegmented {
+        view: page.view
+        options: [
+          { label: "Dynamic", value: "dynamic" },
+          { label: "Static", value: "static" }
+        ]
+        value: page.view.host.settingsStore.glassStyle
+        onPicked: function(v) { page.settings.glassStyle = v }
+      }
+    }
+    SettingsRow {
+      view: page.view
+      visible: !!page.settings.liquidGlass
+      searchable: !!page.settings.liquidGlass
+      icon: "󰌁"
+      iconTint: page.system.cyan
+      label: "Glass clarity"
+      detail: "How much blurred desktop shows through the glass surface"
+      keywords: "glass opacity transparency clear frost tint"
+      SettingsSegmented {
+        view: page.view
+        options: [
+          { label: "Clear", value: 0.22 },
+          { label: "Balanced", value: 0.38 },
+          { label: "Frosted", value: 0.58 }
+        ]
+        value: page.view.host.settingsStore.glassOpacity
+        onPicked: function(v) { page.settings.glassOpacity = v }
+      }
+    }
+    SettingsRow {
+      view: page.view
+      visible: !!page.settings.liquidGlass
+      searchable: !!page.settings.liquidGlass
+      icon: "󰔎"
+      iconTint: page.system.indigo
+      label: "Refraction"
+      detail: "Strength of curved-edge highlights, inner lensing, and chromatic rim"
+      keywords: "glass refraction specular highlight intensity bevel prism"
+      last: true
+      SettingsSegmented {
+        view: page.view
+        options: [
+          { label: "Subtle", value: 0.45 },
+          { label: "Medium", value: 0.75 },
+          { label: "Vivid", value: 1.0 }
+        ]
+        value: page.view.host.settingsStore.glassIntensity
+        onPicked: function(v) { page.settings.glassIntensity = v }
+      }
+    }
+  }
+
+  SettingsGroup {
+    view: page.view
     title: "Hover"
     SettingsRow {
       view: page.view

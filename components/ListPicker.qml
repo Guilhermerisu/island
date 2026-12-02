@@ -307,7 +307,7 @@ Item {
         anchors.right: parent.right
         y: upper ? 0 : list.height - height
         height: 24
-        opacity: (upper ? scrolled > 1 : scrolled < list.contentHeight - list.height - 1) ? 1 : 0
+        opacity: !picker.host.theme.isLiquidGlass && (upper ? scrolled > 1 : scrolled < list.contentHeight - list.height - 1) ? 1 : 0
         Behavior on opacity { MotionAnimation { theme: picker.host.theme; pace: "fade"; curve: "fade" } }
         gradient: Gradient {
           GradientStop { position: 0; color: upper ? picker.host.theme.background : "transparent" }
