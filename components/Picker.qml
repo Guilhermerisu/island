@@ -286,7 +286,7 @@ Item {
     anchors.top: carousel.top
     anchors.bottom: carousel.bottom
     width: 56
-    opacity: carousel.contentX - carousel.originX < -picker.pad + 1 ? 0 : 1
+    opacity: picker.host.theme.isLiquidGlass || carousel.contentX - carousel.originX < -picker.pad + 1 ? 0 : 1
     Behavior on opacity { MotionAnimation { theme: picker.host.theme; pace: "fade"; curve: "fade" } }
     gradient: Gradient {
       orientation: Gradient.Horizontal
@@ -299,7 +299,7 @@ Item {
     anchors.top: carousel.top
     anchors.bottom: carousel.bottom
     width: 56
-    opacity: carousel.contentX - carousel.originX > carousel.contentWidth - carousel.width + picker.pad - 1 ? 0 : 1
+    opacity: picker.host.theme.isLiquidGlass || carousel.contentX - carousel.originX > carousel.contentWidth - carousel.width + picker.pad - 1 ? 0 : 1
     Behavior on opacity { MotionAnimation { theme: picker.host.theme; pace: "fade"; curve: "fade" } }
     gradient: Gradient {
       orientation: Gradient.Horizontal

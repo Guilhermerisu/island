@@ -41,8 +41,27 @@ Item {
   readonly property string appearanceMode: settings.appearance === "light" || settings.appearance === "dark" || settings.appearance === "theme"
     ? settings.appearance
     : (settings.themeBackground === true ? "theme" : "dark")
-  readonly property color background: appearanceMode === "light" ? "#f5f5f7" : appearanceMode === "theme" ? Commons.Color.background : "#000000"
-  readonly property bool isLight: contrastRatio(background, "#1a1a1a") > contrastRatio(background, "#e6e6e6")
+  // Opaque reference fill used for WCAG contrast math and classic solid mode.
+  readonly property color solidBackground: appearanceMode === "light" ? "#f5f5f7" : appearanceMode === "theme" ? Commons.Color.background : "#000000"
+  readonly property color background: solidBackground
+  readonly property bool isLight: contrastRatio(solidBackground, "#1a1a1a") > contrastRatio(solidBackground, "#e6e6e6")
+  // Liquid Glass material state (works orthogonally with Dark / Light / Theme).
+  readonly property bool isLiquidGlass: !!settings.liquidGlass
+  readonly property bool glassDynamic: settings.glassStyle !== "static"
+  readonly property real glassOpacity: Math.max(0.16, Math.min(0.80,
+    typeof settings.glassOpacity === "number" && isFinite(settings.glassOpacity) ? settings.glassOpacity : 0.38))
+  readonly property real glassIntensity: Math.max(0.20, Math.min(1.0,
+    typeof settings.glassIntensity === "number" && isFinite(settings.glassIntensity) ? settings.glassIntensity : 0.85))
+  // Base hue for Liquid Glass: lifts pure black slightly to rich obsidian glass
+  // so blurred wallpapers keep depth without turning muddy.
+  readonly property color glassBase: appearanceMode === "light" ? "#f4f6fa"
+    : appearanceMode === "theme" ? Commons.Color.background
+    : "#12141a"
+  readonly property color surfaceBackground: isLiquidGlass ? withAlpha(glassBase, glassOpacity) : solidBackground
+  // High-legibility translucent fill for floating popovers/tooltips over glass.
+  readonly property color popoverSurface: isLiquidGlass
+    ? withAlpha(Qt.tint(glassBase, withAlpha(text, isLight ? 0.04 : 0.08)), Math.min(0.92, glassOpacity + 0.24))
+    : solid("raised")
   // A neutral label rather than the theme's foreground, which is often
   // tinted; every grey below is derived from it. Flip light/dark ink so
   // light theme backgrounds stay readable.
@@ -56,7 +75,7 @@ Item {
   // missing or too close to the island falls back to the neutral label.
   readonly property color accent: {
     var a = Commons.Color.accent
-    return a !== undefined && a !== null && contrastRatio(a, background) >= 3 ? a : text
+    return a !== undefined && a !== null && contrastRatio(a, solidBackground) >= 3 ? a : text
   }
   // Apple's system colours (adapted for dark or light backgrounds), for what
   // keeps its meaning whatever the Omarchy theme: status, live activities, charts.
@@ -73,25 +92,39 @@ Item {
   // The island's greys: a few text-tint levels every view shares, so a card,
   // a hover or a divider is the same grey everywhere. `fill()` is see-through
   // (for hovers and edges laid over anything); `solid()` is that grey on the
-  // island fill. Accent tints follow the same idea with `accentFill()`.
+  // island fill (or a frosted translucent layer when Liquid Glass is active).
+  // Accent tints follow the same idea with `accentFill()`.
   readonly property var greys: ({ quiet: 0.05, subtle: 0.08, raised: 0.12, strong: 0.16, stronger: 0.22 })
+  readonly property var glassGreys: isLight
+    ? ({ quiet: 0.04, subtle: 0.07, raised: 0.11, strong: 0.15, stronger: 0.20 })
+    : ({ quiet: 0.06, subtle: 0.10, raised: 0.15, strong: 0.20, stronger: 0.27 })
   readonly property var accentTints: ({ soft: 0.18, medium: 0.3, ring: 0.5 })
   function fill(level) { return withAlpha(text, greys[level]) }
-  function solid(level) { return Qt.tint(background, fill(level)) }
+  function solid(level) {
+    if (isLiquidGlass) {
+      var a = glassGreys[level] !== undefined ? glassGreys[level] : 0.10
+      return withAlpha(isLight ? "#ffffff" : text, isLight ? Math.min(0.62, a * 2.4 + 0.18) : a)
+    }
+    return Qt.tint(solidBackground, fill(level))
+  }
   function accentFill(level) { return withAlpha(accent, accentTints[level]) }
-  readonly property color secondary: Qt.tint(background, withAlpha(text, 0.6))
+  readonly property color secondary: isLiquidGlass ? withAlpha(text, isLight ? 0.72 : 0.74) : Qt.tint(solidBackground, withAlpha(text, 0.6))
   // Neutral (not theme-tinted) grey for placeholders and the search glyph.
-  readonly property color placeholder: Qt.tint(background, withAlpha(text, 0.38))
+  readonly property color placeholder: isLiquidGlass ? withAlpha(text, isLight ? 0.48 : 0.50) : Qt.tint(solidBackground, withAlpha(text, 0.38))
   // macOS's tertiary label: timestamps, chevrons, empty-state symbols.
   readonly property color tertiary: placeholder
   readonly property color card: solid("subtle")
   readonly property color tile: solid("raised")
   readonly property color well: solid("strong")
   readonly property color wellHover: solid("stronger")
-  readonly property color hairline: isLight ? withAlpha(text, 0.12) : fill("subtle")
+  readonly property color hairline: isLiquidGlass
+    ? (isLight ? withAlpha("#ffffff", 0.52) : withAlpha("#ffffff", 0.16))
+    : (isLight ? withAlpha(text, 0.12) : fill("subtle"))
   // The island's own outline, brighter than the chrome's hairlines so the
   // black pill stays visible against a black wallpaper.
-  readonly property color outlineColor: withAlpha(text, 0.28)
+  readonly property color outlineColor: isLiquidGlass
+    ? (isLight ? withAlpha("#ffffff", 0.72) : withAlpha("#ffffff", 0.34))
+    : withAlpha(text, 0.28)
   // Corner radii, so a corner is the same size everywhere. A box sitting
   // directly in an open view (a card, a group, a list) is concentric with
   // the island: its 30 radius minus the usual 16 padding.

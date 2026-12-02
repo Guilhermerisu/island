@@ -167,10 +167,17 @@ Item {
     radius: height / 2
     topLeftRadius: capsules.notch ? 0 : radius
     topRightRadius: capsules.notch ? 0 : radius
-    color: capsules.theme.background
-    border.width: capsules.theme.isLight ? 1 : 0
+    color: capsules.theme.surfaceBackground
+    border.width: capsules.theme.isLiquidGlass ? 0 : (capsules.theme.isLight ? 1 : 0)
     border.color: capsules.theme.hairline
     opacity: Math.min(1, settled * 3)
+    LiquidGlassOverlay {
+      anchors.fill: parent
+      theme: capsules.theme
+      topRadius: capsule.topLeftRadius
+      bottomRadius: capsule.radius
+      strengthScale: 0.95
+    }
     transform: [
       Scale {
         origin.x: capsule.side < 0 ? capsule.width : 0

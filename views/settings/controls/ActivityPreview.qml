@@ -38,10 +38,18 @@ Item {
     height: preview.kind === "bluetooth" ? 52 : 40
     scale: Math.min(1.06, preview.width / width)
     radius: height / 2
-    color: preview.view.host.theme.background
-    border.width: preview.view.host.theme.isLight ? 1 : 0
+    color: preview.view.host.theme.surfaceBackground
+    border.width: preview.view.host.theme.isLiquidGlass ? 0 : (preview.view.host.theme.isLight ? 1 : 0)
     border.color: preview.view.host.theme.hairline
     clip: true
+    LiquidGlassOverlay {
+      anchors.fill: parent
+      theme: preview.view.host.theme
+      topRadius: pill.radius
+      bottomRadius: pill.radius
+      strengthScale: 0.9
+      interactive: false
+    }
     layer.enabled: visible
     layer.effect: MultiEffect {
       shadowEnabled: true

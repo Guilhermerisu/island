@@ -1821,9 +1821,10 @@ Item {
       readonly property real grown: Math.max(usual, Math.min(most, wholeHeight))
       readonly property real view: !answer.inChat ? Math.min(shownHeight, grows ? grown : usual)
         : grows ? grown : usual
-      // Reaching under the whole reply box (see replyBar), with as
-      // much room after the answer, so its end still comes clear of it.
-      readonly property real under: replyBar.visible ? replyBar.Layout.preferredHeight : 0
+      // Reaching under the whole reply box (see replyBar) in opaque mode, with
+      // as much room after the answer. In Liquid Glass mode the reply bar is
+      // translucent, so stop the scroller cleanly above it instead.
+      readonly property real under: (replyBar.visible && !answer.host.theme.isLiquidGlass) ? replyBar.Layout.preferredHeight : 0
       // The reply box grown past a line (more lines, pictures): up into the
       // answer, the island's height kept.
       readonly property real boxGrown: replyBar.visible ? replyBar.Layout.preferredHeight - (replyBar.button + 2 * replyBar.pad) : 0
@@ -2590,23 +2591,27 @@ Item {
       // at its middle (see the scroller's `under`), as a chat's box.
       // (The column's own spacing undone too: the answer goes on under the
       // whole box.)
-      Layout.topMargin: answer.hub ? 0 : -scroller.under - layout.spacing
+      Layout.topMargin: (answer.hub || answer.host.theme.isLiquidGlass) ? 0 : -scroller.under - layout.spacing
       z: 5
       Layout.preferredHeight: tall ? 14 + thumbs + textHeight + 6 + button + pad : button + 2 * pad
       Behavior on Layout.preferredHeight { MotionAnimation { theme: answer.host.theme; pace: "morph"; curve: "morph" } }
       radius: tall ? 22 : (button + 2 * pad) / 2
       Behavior on radius { MotionAnimation { theme: answer.host.theme; pace: "morph" } }
-      // (Opaque: the answer passes under it.)
-      color: answer.host.theme.solid(replyField.activeFocus ? "raised" : "subtle")
+      // (Opaque in classic mode; frosted glass pill in Liquid Glass mode.)
+      color: answer.host.theme.isLiquidGlass
+        ? (replyField.activeFocus ? answer.host.theme.wellHover : answer.host.theme.card)
+        : answer.host.theme.solid(replyField.activeFocus ? "raised" : "subtle")
       Behavior on color { MotionColorAnimation { theme: answer.host.theme } }
       border.width: 1
-      border.color: replyField.activeFocus ? answer.host.theme.fill("stronger") : "transparent"
+      border.color: replyField.activeFocus ? answer.host.theme.fill("stronger")
+        : (answer.host.theme.isLiquidGlass ? answer.host.theme.hairline : "transparent")
       FontMetrics { id: fieldFont; font: replyField.font }
       TextMetrics { id: oneLine; font: replyField.font; text: replyField.text }
-      // Behind its lower half, the island's own black: the answer under it
-      // shows round its top corners only, never out under its bottom ones.
+      // Behind its lower half, the island's own black in classic opaque mode
+      // (hidden in Liquid Glass so no black bar cuts across the translucent pill).
       Rectangle {
         z: -1
+        visible: !answer.host.theme.isLiquidGlass
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
@@ -2877,7 +2882,7 @@ Item {
     width: pillRow.implicitWidth + 8
     height: 32
     radius: 16
-    color: answer.host.theme.solid("raised")
+    color: answer.host.theme.isLiquidGlass ? answer.host.theme.popoverSurface : answer.host.theme.solid("raised")
     border.width: 1
     border.color: answer.host.theme.hairline
     Row {
@@ -2929,7 +2934,9 @@ Item {
     width: actions.implicitWidth + 24
     height: actions.implicitHeight + 12
     radius: height / 2
-    color: answer.host.theme.background
+    color: answer.host.theme.isLiquidGlass ? answer.host.theme.popoverSurface : answer.host.theme.background
+    border.width: answer.host.theme.isLiquidGlass ? 1 : 0
+    border.color: answer.host.theme.hairline
     opacity: hover.hovered && !answer.busy ? 1 : 0
     Behavior on opacity { MotionAnimation { theme: answer.host.theme; pace: "fade"; curve: "fade" } }
     RowLayout {

@@ -79,7 +79,9 @@ PanelWindow {
       x: Math.round((stage.width - width) / 2)
       y: Math.round((stage.height - height) / 2)
       radius: 18
-      color: viewer.theme.background
+      color: viewer.theme.isLiquidGlass ? viewer.theme.popoverSurface : viewer.theme.background
+      border.width: viewer.theme.isLiquidGlass ? 1 : 0
+      border.color: viewer.theme.hairline
       scale: stage.opacity < 1 ? 0.97 : 1
       Behavior on scale { MotionAnimation { theme: viewer.theme; pace: "standard" } }
       // A click on the sheet itself doesn't close it.

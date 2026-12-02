@@ -63,9 +63,9 @@ Item {
     width: 340
     height: body.implicitHeight + 36
     radius: 14
-    color: sheet.view.host.theme.solid("raised")
+    color: sheet.view.host.theme.isLiquidGlass ? sheet.view.host.theme.popoverSurface : sheet.view.host.theme.solid("raised")
     border.width: 1
-    border.color: sheet.view.host.theme.fill("raised")
+    border.color: sheet.view.host.theme.isLiquidGlass ? sheet.view.host.theme.hairline : sheet.view.host.theme.fill("raised")
     MouseArea { anchors.fill: parent }
 
     ColumnLayout {

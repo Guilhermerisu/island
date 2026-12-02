@@ -46,7 +46,7 @@ Rectangle {
     anchors.leftMargin: 14
     anchors.verticalCenter: parent.verticalCenter
     width: t.badgeSize; height: t.badgeSize; radius: t.badgeSize / 2
-    color: t.checked ? center.accent : "#3a3a3c"
+    color: t.checked ? center.accent : (center.host.theme.isLiquidGlass ? center.host.theme.well : "#3a3a3c")
     Behavior on color { MotionColorAnimation { theme: center.host.theme } }
     Text {
       anchors.centerIn: parent
