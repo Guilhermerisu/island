@@ -508,9 +508,13 @@ Item {
   Timer {
     id: feedbackTimer
     repeat: false
+    // The kind is cleared before the view goes back to rest: going to rest can
+    // show what was waiting behind this feedback (an agent's notice), and that
+    // sets a kind of its own, which clearing afterwards would wipe, leaving an
+    // empty island open until something else changes the view.
     onTriggered: {
-      if (root.view === "feedback") root.view = "rest"
       root.feedbackKind = ""
+      if (root.view === "feedback") root.view = "rest"
     }
   }
 
