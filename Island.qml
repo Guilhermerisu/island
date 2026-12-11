@@ -172,6 +172,7 @@ Item {
 
   readonly property var theme: themeData
   Theme { id: themeData; settings: root.settings; home: root.home }
+  HyprlandGlass { id: hyprlandGlass; active: root.theme.isLiquidGlass }
   readonly property QtObject settings: islandSettings.values
   // The file behind them, and whether it read.
   readonly property var settingsStore: islandSettings
@@ -881,12 +882,18 @@ Item {
             preferredRendererType: Shape.CurveRenderer
             ShapePath {
               strokeWidth: -1
-              fillColor: Qt.rgba(0, 0, 0, 0.4)
+              fillColor: root.theme.isLiquidGlass ? Qt.rgba(0, 0, 0, 0.10) : Qt.rgba(0, 0, 0, 0.4)
               PathSvg { path: island.outline }
             }
           }
         }
-        IslandShadow { shape: island; offset.y: 14; blur: 48; spread: -4; color: Qt.rgba(0, 0, 0, 0.6) }
+        IslandShadow {
+          shape: island
+          offset.y: 14
+          blur: 48
+          spread: -4
+          color: root.theme.isLiquidGlass ? Qt.rgba(0, 0, 0, 0.11) : Qt.rgba(0, 0, 0, 0.6)
+        }
 
         // Hovering the resting island splits the bar's items into capsules
         // beside it (see HoverCapsules).
@@ -1048,10 +1055,16 @@ Item {
             preferredRendererType: Shape.CurveRenderer
             ShapePath {
               strokeWidth: -1
-              fillColor: root.theme.background
+              fillColor: root.theme.surfaceBackground
               Behavior on fillColor { MotionColorAnimation { theme: root.theme } }
               PathSvg { path: island.outline }
             }
+          }
+          LiquidGlassOverlay {
+            anchors.fill: parent
+            theme: root.theme
+            topRadius: island.frame.top
+            bottomRadius: island.frame.radius
           }
           // Width, height and corners ride springs, so a change of mind
           // mid-morph keeps its momentum. Growing, the width leads and the
@@ -1194,7 +1207,10 @@ Item {
           // edge stays the chrome's hairline, so banners don't read brighter
           // than an expanded island.
           readonly property bool restingEdge: !prominent && !raised && root.settings.restingOutline
-          opacity: prominent ? 1 : raised ? (root.theme.isLight ? 0.8 : 0.6) : restingEdge ? 0.75 : root.theme.isLight ? 0.65 : 0
+          readonly property real baseOpacity: prominent ? 1 : raised ? (root.theme.isLight ? 0.8 : 0.6) : restingEdge ? 0.75 : root.theme.isLight ? 0.65 : 0
+          // Liquid Glass renders its own single razor-sharp optical rim; hide the
+          // vector stroke completely so the island never shows a double border.
+          opacity: root.theme.isLiquidGlass ? 0 : baseOpacity
           visible: opacity > 0.01
           Behavior on opacity { id: opacityMotion2; MotionAnimation { theme: root.theme; pace: towards(opacityMotion2.targetValue, islandEdge.prominent || islandEdge.raised ? "morph" : "exit"); curve: "fade" } }
           Shape {
@@ -1274,7 +1290,8 @@ Item {
     preferredRendererType: Shape.CurveRenderer
     ShapePath {
       strokeWidth: -1
-      fillColor: root.theme.background
+      fillColor: root.theme.surfaceBackground
+      Behavior on fillColor { MotionColorAnimation { theme: root.theme } }
       PathSvg {
         readonly property real r: ear.r
         path: ear.mirrored

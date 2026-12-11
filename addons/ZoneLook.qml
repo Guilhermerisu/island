@@ -27,10 +27,18 @@ Item {
   readonly property color textTertiary: host.theme.tertiary
   readonly property bool dark: host.theme.background.hslLightness < 0.5
   function ink(alpha) { return dark ? Qt.rgba(1, 1, 1, alpha) : host.theme.withAlpha(host.theme.text, alpha) }
-  readonly property color controlFill: dark ? "#2c2c2e" : host.theme.tile
-  readonly property color segmentChip: dark ? "#636366" : Qt.tint(host.theme.background, host.theme.withAlpha(text, 0.31))
-  readonly property color switchOff: dark ? "#3a3a3c" : host.theme.solid("stronger")
-  readonly property color insetFill: dark ? "#111113" : host.theme.solid("quiet")
+  readonly property color controlFill: host.theme.isLiquidGlass
+    ? (dark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.07))
+    : (dark ? "#2c2c2e" : host.theme.tile)
+  readonly property color segmentChip: host.theme.isLiquidGlass
+    ? (dark ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(1, 1, 1, 0.78))
+    : (dark ? "#636366" : Qt.tint(host.theme.background, host.theme.withAlpha(text, 0.31)))
+  readonly property color switchOff: host.theme.isLiquidGlass
+    ? (dark ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.14))
+    : (dark ? "#3a3a3c" : host.theme.solid("stronger"))
+  readonly property color insetFill: host.theme.isLiquidGlass
+    ? (dark ? Qt.rgba(1, 1, 1, 0.05) : Qt.rgba(0, 0, 0, 0.04))
+    : (dark ? "#111113" : host.theme.solid("quiet"))
   readonly property int groupRadius: 12
   readonly property int paneTitleFontSize: host.theme.px(18)
   readonly property int detailFontSize: host.theme.px(13)

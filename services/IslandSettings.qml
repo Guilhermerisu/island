@@ -21,6 +21,13 @@ Item {
   readonly property int topGapMin: 1
   readonly property int topGapMax: 32
   readonly property int topGap: Math.max(topGapMin, Math.min(topGapMax, settingsData.topGap))
+  // Liquid Glass limits so hand-edited island.json stays above Hyprland's
+  // ignore_alpha blur cutoff (0.12) and remains optically readable.
+  readonly property string glassStyle: settingsData.glassStyle === "static" ? "static" : "dynamic"
+  readonly property real glassOpacity: Math.max(0.16, Math.min(0.80,
+    typeof settingsData.glassOpacity === "number" && isFinite(settingsData.glassOpacity) ? settingsData.glassOpacity : 0.38))
+  readonly property real glassIntensity: Math.max(0.20, Math.min(1.0,
+    typeof settingsData.glassIntensity === "number" && isFinite(settingsData.glassIntensity) ? settingsData.glassIntensity : 0.85))
 
   function check(raw) {
     var parsed

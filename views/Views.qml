@@ -105,7 +105,7 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         height: 28
-        opacity: controlsScroll.contentY < controlsScroll.contentHeight - controlsScroll.height - 1 ? 1 : 0
+        opacity: !views.host.theme.isLiquidGlass && controlsScroll.contentY < controlsScroll.contentHeight - controlsScroll.height - 1 ? 1 : 0
         visible: opacity > 0.01
         Behavior on opacity { MotionAnimation { theme: views.host.theme; pace: "fade"; curve: "fade" } }
         gradient: Gradient {

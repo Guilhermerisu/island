@@ -45,7 +45,9 @@ IslandPill {
     anchors.verticalCenter: parent.verticalCenter
     height: 5
     radius: height / 2
-    color: Qt.tint("#2a2a2a", osd.host.theme.accentFill("soft"))
+    color: osd.host.theme.isLiquidGlass
+      ? osd.host.theme.withAlpha(osd.host.theme.text, 0.18)
+      : Qt.tint("#2a2a2a", osd.host.theme.accentFill("soft"))
     opacity: reveal.middleIn
     PillPart { progress: reveal.middleIn; scaleFrom: 0.94 }
     Rectangle {

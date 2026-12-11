@@ -41,13 +41,21 @@ Rectangle {
   height: implicitHeight
   radius: height / 2
 
-  color: host.theme.background
+  color: host.theme.surfaceBackground
   readonly property bool hasBorder: host.settings.glanceMediaSatelliteBorder !== false
-  border.width: 1
+  border.width: hasBorder ? 1 : 0
   border.color: hasBorder
-    ? (mouseArea.containsMouse ? (nowPlaying.tint || host.theme.accent) : host.theme.withAlpha(host.theme.text, 0.25))
+    ? (mouseArea.containsMouse ? (nowPlaying.tint || host.theme.accent) : host.theme.isLiquidGlass ? host.theme.hairline : host.theme.withAlpha(host.theme.text, 0.25))
     : "transparent"
   Behavior on border.color { MotionColorAnimation { theme: satellite.host.theme } }
+
+  LiquidGlassOverlay {
+    anchors.fill: parent
+    theme: satellite.host.theme
+    topRadius: satellite.radius
+    bottomRadius: satellite.radius
+    strengthScale: 0.92
+  }
 
   scale: mouseArea.pressed ? 0.96 : mouseArea.containsMouse ? 1.02 : 1.0
   Behavior on scale {
@@ -67,7 +75,7 @@ Rectangle {
     z: -1
     anchors.fill: parent
     anchors.margins: -3
-    opacity: satellite.shown && satellite.hasBorder ? (host.theme.isLight ? 0.12 : 0.45) : 0
+    opacity: satellite.shown && satellite.hasBorder && !satellite.host.theme.isLiquidGlass ? (host.theme.isLight ? 0.12 : 0.45) : 0
     visible: opacity > 0.01
     Behavior on opacity { MotionAnimation { theme: satellite.host.theme; pace: "fade"; curve: "fade" } }
     Rectangle {

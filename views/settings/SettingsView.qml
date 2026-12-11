@@ -181,11 +181,19 @@ Item {
   // edges.
   function ink(alpha) { return dark ? Qt.rgba(1, 1, 1, alpha) : host.theme.withAlpha(host.theme.text, alpha) }
   // Segmented tracks, buttons, the sidebar's selected item.
-  readonly property color controlFill: dark ? "#2c2c2e" : host.theme.tile
-  readonly property color segmentChip: dark ? "#636366" : Qt.tint(host.theme.background, host.theme.withAlpha(text, 0.31))
-  readonly property color switchOff: dark ? "#3a3a3c" : host.theme.solid("stronger")
+  readonly property color controlFill: host.theme.isLiquidGlass
+    ? (dark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.07))
+    : (dark ? "#2c2c2e" : host.theme.tile)
+  readonly property color segmentChip: host.theme.isLiquidGlass
+    ? (dark ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(1, 1, 1, 0.78))
+    : (dark ? "#636366" : Qt.tint(host.theme.background, host.theme.withAlpha(text, 0.31)))
+  readonly property color switchOff: host.theme.isLiquidGlass
+    ? (dark ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.14))
+    : (dark ? "#3a3a3c" : host.theme.solid("stronger"))
   // Text fields and the sidebar: a step off the black.
-  readonly property color insetFill: dark ? "#111113" : host.theme.solid("quiet")
+  readonly property color insetFill: host.theme.isLiquidGlass
+    ? (dark ? Qt.rgba(1, 1, 1, 0.05) : Qt.rgba(0, 0, 0, 0.04))
+    : (dark ? "#111113" : host.theme.solid("quiet"))
   readonly property int groupRadius: 12
 
   // Settings' text, a pixel up from the island's text styles: row titles
@@ -210,8 +218,9 @@ Item {
   readonly property int titleSpacing: 2
   // The sidebar's own fill, a step up from the island's black, so the
   // window reads as two panes without boxing the sidebar.
-  readonly property color sidebarFill: dark ? insetFill
-    : Qt.tint(host.theme.background, host.theme.withAlpha(host.theme.text, 0.035))
+  readonly property color sidebarFill: host.theme.isLiquidGlass
+    ? (dark ? Qt.rgba(1, 1, 1, 0.035) : Qt.rgba(0, 0, 0, 0.03))
+    : (dark ? insetFill : Qt.tint(host.theme.background, host.theme.withAlpha(host.theme.text, 0.035)))
 
   function revealSettingsItem(item) {
     var top = item.mapToItem(groups, 0, 0).y
@@ -405,12 +414,15 @@ Item {
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         WheelLatch { id: scrollLatch; flickable: scroller; parent: scroller; handOffAtEnds: true }
-        // Where the page runs on below, its last 12% fades out (an opacity
-        // mask) instead of cutting the rows off.
+        // Where the page runs on above (in Liquid Glass) or below, fade smoothly
+        // via an opacity mask instead of painting an opaque bar over the glass.
+        readonly property bool moreAbove: contentY > 1
+        property real startFade: moreAbove && settingsView.host.theme.isLiquidGlass ? 1 : 0
+        Behavior on startFade { MotionAnimation { theme: settingsView.host.theme; pace: "fade"; curve: "fade" } }
         readonly property bool moreBelow: contentY < contentHeight - height - 1
         property real endFade: moreBelow ? 1 : 0
         Behavior on endFade { MotionAnimation { theme: settingsView.host.theme; pace: "fade"; curve: "fade" } }
-        layer.enabled: endFade > 0.01 && settingsView.active
+        layer.enabled: (endFade > 0.01 || startFade > 0.01) && settingsView.active
         layer.effect: MultiEffect {
           maskEnabled: true
           maskSource: endMask
@@ -423,11 +435,12 @@ Item {
           visible: false
           width: scroller.width
           height: scroller.height
-          layer.enabled: true
+          layer.enabled: scroller.layer.enabled
           Rectangle {
             anchors.fill: parent
             gradient: Gradient {
-              GradientStop { position: 0; color: "#ffffffff" }
+              GradientStop { position: 0; color: Qt.rgba(1, 1, 1, 1 - scroller.startFade) }
+              GradientStop { position: 0.06; color: "#ffffffff" }
               GradientStop { position: 0.88; color: "#ffffffff" }
               GradientStop { position: 1; color: Qt.rgba(1, 1, 1, 1 - scroller.endFade) }
             }
@@ -474,14 +487,16 @@ Item {
           KeybindsPage { id: keybindsPage; view: settingsView }
         }
       }
-      // A soft edge where the page runs on above.
+      // A soft edge where the page runs on above (classic opaque mode only;
+      // Liquid Glass uses the top opacity mask on scroller above).
       Rectangle {
         parent: scroller
         z: 1
         anchors.left: parent.left
         anchors.right: parent.right
         height: 24
-        opacity: scroller.contentY > 1 ? 1 : 0
+        visible: !settingsView.host.theme.isLiquidGlass && opacity > 0.01
+        opacity: !settingsView.host.theme.isLiquidGlass && scroller.contentY > 1 ? 1 : 0
         Behavior on opacity { MotionAnimation { theme: settingsView.host.theme; pace: "fade"; curve: "fade" } }
         gradient: Gradient {
           GradientStop { position: 0; color: settingsView.panel }

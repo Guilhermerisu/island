@@ -58,6 +58,13 @@ JsonAdapter {
   // "dark", "light", or "theme"; empty falls back to themeBackground for older configs.
   property string appearance: ""
   property bool themeBackground: false
+  // Optical Liquid Glass material layered orthogonally over Dark / Light / Theme.
+  property bool liquidGlass: false
+  // "dynamic" (pointer-reactive specular highlight) or "static" (lighter GPU).
+  property string glassStyle: "dynamic"
+  // Translucent glass fill alpha (0.16..0.80) and optical refraction/highlight strength (0.20..1.0).
+  property real glassOpacity: 0.38
+  property real glassIntensity: 0.85
   property string textFontMode: "island"
   property string customFont: ""
   property real textScale: 1
