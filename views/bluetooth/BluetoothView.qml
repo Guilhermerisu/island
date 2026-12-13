@@ -9,9 +9,12 @@ import Quickshell.Bluetooth
 // first, then remembered) and a collapsible Other Devices, found while the
 // view scans. Bluetooth itself turns on and off from the Control Center's
 // tile. Actions use omarchy-bluetooth-device.
+// A connected headset shows its audio mode under its name, High Quality
+// (A2DP) or Headset (HFP/HSP, mono with the microphone), to switch by hand
+// when it comes back in headset mode with no call going on.
 // Keyboard: ↑/↓ (or Tab, j/k) to move, Enter/Space to connect, disconnect, or
-// open Other Devices; Delete/x to forget; Esc to go back to the Control
-// Center.
+// open Other Devices; ←/→ (h/l) to pick a connected headset's mode; Delete/x
+// to forget; Esc to go back to the Control Center.
 ColumnLayout {
   id: bt
   required property var host
@@ -58,7 +61,8 @@ ColumnLayout {
         section: section,
         connected: !!d.connected,
         battery: d.batteryAvailable ? Math.round(d.battery * 100) : -1,
-        pending: action
+        pending: action,
+        audio: d.connected ? audio.forAddress(d.address) : null
       })
     }
     var byName = function(a, b) { return a.name.localeCompare(b.name) }
@@ -147,6 +151,8 @@ ColumnLayout {
     } else run(row, row.section === "known" ? "connect" : "pair", "connecting")
   }
 
+  BluetoothAudio { id: audio; active: bt.active }
+
   // Pairing gives up after ~20s in omarchy-bluetooth-device; drop any spinner
   // that never saw its state change.
   Timer { id: pendingTimeout; interval: 25000; onTriggered: bt.pending = ({}) }
@@ -192,6 +198,9 @@ ColumnLayout {
       if (bt.cursor === "other") bt.otherOpenChoice = !bt.otherOpen
       else if (bt.cursor === "settings") bt.openSettings()
       else if (row) bt.activate(row)
+    } else if (k === Qt.Key_Left || k === Qt.Key_H || k === Qt.Key_Right || k === Qt.Key_L) {
+      if (!row || !row.audio) return
+      audio.set(row.address, k === Qt.Key_Left || k === Qt.Key_H ? "hifi" : "headset")
     } else if (k === Qt.Key_Delete || k === Qt.Key_X) {
       if (row && row.section !== "nearby" && !row.pending) bt.run(row, "forget", "forgetting")
     } else if (k === Qt.Key_Escape) bt.host.view = "controls"
@@ -318,7 +327,7 @@ ColumnLayout {
           readonly property bool isHeader: modelData.header !== undefined
           readonly property bool isSelected: bt.usingKeys && (isHeader ? (!!modelData.toggle && bt.cursor === "other") : modelData.address === bt.cursor)
           width: ListView.view.width
-          height: isHeader ? 38 : 48
+          height: isHeader ? 38 : modelData.audio ? 82 : 48
 
           // Section header; Other Devices opens and closes, with a spinner
           // while Bluetooth scans.
@@ -403,12 +412,14 @@ ColumnLayout {
             // other, so the × kept fading out and back in and a click could land
             // on the row instead of the × (or the other way round).
             HoverHandler { id: rowHover; blocking: false }
+            // The device's own line; a headset's mode goes under it.
+            Item { id: deviceLine; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; height: 48 }
 
             Rectangle {
               id: badge
               anchors.left: parent.left
               anchors.leftMargin: 8
-              anchors.verticalCenter: parent.verticalCenter
+              anchors.verticalCenter: deviceLine.verticalCenter
               width: 34; height: 34; radius: 17
               color: row.modelData.connected ? bt.accent : bt.well
               Text {
@@ -424,7 +435,7 @@ ColumnLayout {
               anchors.leftMargin: 10
               anchors.right: trailing.left
               anchors.rightMargin: 8
-              anchors.verticalCenter: parent.verticalCenter
+              anchors.verticalCenter: deviceLine.verticalCenter
               Text {
                 width: parent.width
                 text: row.modelData.name || ""
@@ -440,6 +451,8 @@ ColumnLayout {
                 readonly property string status: row.modelData.pending === "connecting" ? "Connecting…"
                   : row.modelData.pending === "disconnecting" ? "Disconnecting…"
                   : row.modelData.pending === "forgetting" ? "Forgetting…"
+                  : row.modelData.audio && row.modelData.audio.switching ? "Switching…"
+                  : row.modelData.audio ? row.modelData.audio.codec
                   : ""
                 visible: status !== ""
                 text: status
@@ -462,7 +475,7 @@ ColumnLayout {
               id: trailing
               anchors.right: parent.right
               anchors.rightMargin: 8
-              anchors.verticalCenter: parent.verticalCenter
+              anchors.verticalCenter: deviceLine.verticalCenter
               spacing: 8
               Row {
                 visible: !!row.modelData.connected && row.modelData.battery >= 0 && !row.modelData.pending
@@ -512,6 +525,74 @@ ColumnLayout {
                   hoverEnabled: true
                   cursorShape: Qt.PointingHandCursor
                   onClicked: bt.run(row.modelData, "forget", "forgetting")
+                }
+              }
+            }
+            // The audio mode: High Quality or Headset, on a chip that glides
+            // between them, as Settings' segmented controls. Above the row's
+            // MouseArea, so picking a mode doesn't disconnect.
+            Rectangle {
+              id: modeSwitch
+              visible: !!row.modelData.audio
+              readonly property string mode: row.modelData.audio ? row.modelData.audio.mode : ""
+              readonly property var options: [
+                { label: "High Quality", value: "hifi", tip: "Stereo, best codec · no microphone" },
+                { label: "Headset", value: "headset", tip: "Mono, with the microphone · for calls" }
+              ]
+              readonly property int currentIndex: mode === "hifi" ? 0 : mode === "headset" ? 1 : -1
+              readonly property real chipWidth: Math.max(modeFont.advanceWidth("High Quality"), modeFont.advanceWidth("Headset")) + 24
+              FontMetrics {
+                id: modeFont
+                font.family: bt.host.theme.textFontFamily
+                font.pixelSize: bt.host.theme.size.callout
+                font.weight: Font.DemiBold
+              }
+              anchors.left: parent.left
+              anchors.leftMargin: 52
+              anchors.top: deviceLine.bottom
+              anchors.topMargin: 1
+              width: chipWidth * 2 + 4
+              height: 26
+              radius: 7
+              color: bt.well
+              Rectangle {
+                visible: modeSwitch.currentIndex >= 0
+                x: 2 + Math.max(0, modeSwitch.currentIndex) * modeSwitch.chipWidth
+                y: 2
+                width: modeSwitch.chipWidth
+                height: parent.height - 4
+                radius: 5
+                color: row.modelData.connected ? bt.accent : bt.tile
+                Behavior on x { MotionAnimation { theme: bt.host.theme; pace: "quick" } }
+              }
+              Row {
+                x: 2; y: 2
+                Repeater {
+                  model: modeSwitch.options
+                  Item {
+                    required property var modelData
+                    required property int index
+                    readonly property bool current: index === modeSwitch.currentIndex
+                    width: modeSwitch.chipWidth
+                    height: modeSwitch.height - 4
+                    Tooltip { id: modeTip; theme: bt.host.theme; text: parent.modelData.tip }
+                    Text {
+                      anchors.centerIn: parent
+                      text: parent.modelData.label
+                      color: parent.current ? bt.accentInk : modeTip.hovered ? bt.text : bt.textMuted
+                      font.family: bt.host.theme.textFontFamily
+                      font.letterSpacing: bt.host.theme.tracking(bt.host.theme.textFontFamily, bt.host.theme.size.callout)
+                      font.pixelSize: bt.host.theme.size.callout
+                      font.weight: parent.current ? Font.DemiBold : Font.Normal
+                      Behavior on color { MotionColorAnimation { theme: bt.host.theme } }
+                    }
+                    MouseArea {
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      cursorShape: parent.current ? Qt.ArrowCursor : Qt.PointingHandCursor
+                      onClicked: audio.set(row.modelData.address, parent.modelData.value)
+                    }
+                  }
                 }
               }
             }
