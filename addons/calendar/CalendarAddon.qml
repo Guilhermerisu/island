@@ -87,11 +87,24 @@ Addon {
   property var fetchErrors: ({})
   // Each calendar's { name } from its feed, by "ics:<url>".
   property var calendarInfo: ({})
+  // A calendar's host ("calendar.google.com"), and its name: the feed's own,
+  // else its provider's, else that host.
+  function hostOf(url) { var m = String(url).match(/^[a-z]+:\/\/([^\/?#]+)/i); return m ? m[1] : url }
+  function nameOf(url) {
+    var info = (calendarInfo || {})["ics:" + url] || {}
+    // Outlook names every published feed just "Calendar".
+    if (info.name && info.name !== "Calendar") return info.name
+    var host = hostOf(url)
+    if (/google\.com$/i.test(host)) return "Google Calendar"
+    if (/outlook\.|office365\.|live\.com$/i.test(host)) return "Outlook"
+    return host
+  }
   property bool syncing: false
   property bool fetchQueued: false
 
   // Every calendar's events: { title, start, end (ms, end exclusive),
-  // allDay, color, location, meetingUrl, source, declined, calendar }),
+  // allDay, color, location, description, meetingUrl, uid, source, declined,
+  // calendar }; description and uid missing from a cache older than them),
   // less those of a calendar switched off and those Settings hides.
   readonly property var events: rawEvents.filter(function(e) {
     return (!e.calendar || calendarAddon.urls.indexOf(e.calendar.replace(/^ics:/, "")) >= 0)
