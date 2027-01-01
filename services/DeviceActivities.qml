@@ -115,6 +115,8 @@ Item {
     }
     return out
   }
+  // The one the glance bar shows: the cable before Wi-Fi.
+  readonly property var netShown: netConnected.find(function(d) { return d.wired }) || netConnected[0] || null
   property var netKnown: []
   onNetConnectedChanged: if (ready) netSettle.restart()
   Timer {

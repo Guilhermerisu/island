@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import calendar as pycal
 from datetime import datetime, timedelta, timezone
+import html
 import json
 import os
 import re
@@ -29,6 +30,8 @@ HTTP_TIMEOUT_S = 15
 # browsed (the QML parser this replaces kept the same).
 WINDOW_DAYS_BACK = 366
 WINDOW_DAYS_AHEAD = 731
+# A description's longest: each occurrence of a repeating event carries it.
+DESCRIPTION_MAX = 2000
 
 # Common Windows timezone names used by Exchange/Outlook ICS feeds.
 WINDOWS_TZ_MAP = {
@@ -74,9 +77,9 @@ WINDOWS_TZ_MAP = {
 
 MEETING_URL_RE = re.compile(
     r"https://(?:meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}"
-    r"|[a-z0-9.-]*zoom\.us/j/\S+"
-    r"|teams\.microsoft\.com/l/meetup-join/\S+"
-    r"|teams\.live\.com/meet/\S+)",
+    r"|[a-z0-9.-]*zoom\.us/j/[^\s\"<>]+"
+    r"|teams\.microsoft\.com/l/meetup-join/[^\s\"<>]+"
+    r"|teams\.live\.com/meet/[^\s\"<>]+)",
     re.IGNORECASE,
 )
 
@@ -246,12 +249,32 @@ def _split_ics_line(line: str) -> tuple[str, dict[str, str], str] | None:
     return name, params, value
 
 
-def _ics_unescape(text: str) -> str:
+def _ics_unescape(text: str, newline: str = " ") -> str:
     def repl(match: re.Match) -> str:
         c = match.group(1)
-        return " " if c in ("n", "N") else c
+        return newline if c in ("n", "N") else c
 
     return re.sub(r"\\([\\;,nN])", repl, text).strip()
+
+
+def plain_text(text: str) -> str:
+    """A description as plain text: Google and Outlook often write HTML."""
+
+    def tag(match: re.Match) -> str:
+        name = match.group(1).lower()
+        if name == "li":
+            return "" if match.group(0).startswith("</") else "\n\u2022 "
+        return "\n" if re.fullmatch(r"br|p|div|tr|ul|ol|h[1-6]", name) else ""
+
+    text = re.sub(r"(?is)<!--.*?(?:-->|\Z)|<(style|script|title)\b[^<>]*>.*?(?:</\1>|\Z)", "", text)
+    # Not every <...>: plain text has <https://...> and <me@example.com> too.
+    text = re.sub(r"</?([a-zA-Z][a-zA-Z0-9]*(?::[a-z]+)?)(?=[\s/>])[^<>]*>", tag, text)
+    # Only whole entities: html.unescape alone also reads a link's "&copy=1".
+    text = re.sub(r"&#?\w+;", lambda m: html.unescape(m.group(0)), text)
+    text = re.sub(r"[^\S\n]+", " ", text)
+    text = re.sub(r" ?\n ?", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text if len(text) <= DESCRIPTION_MAX else text[:DESCRIPTION_MAX].rstrip() + "\u2026"
 
 
 def _parse_ics_dt(prop: tuple[str, dict[str, str]]) -> dict | None:
@@ -561,7 +584,7 @@ def parse_ics(
         title = _ics_unescape(ev["SUMMARY"][0]) if "SUMMARY" in ev else ""
         title = title or "Untitled"
         location = _ics_unescape(ev["LOCATION"][0]) if "LOCATION" in ev else ""
-        desc = _ics_unescape(ev["DESCRIPTION"][0]) if "DESCRIPTION" in ev else ""
+        desc = _ics_unescape(ev["DESCRIPTION"][0], "\n") if "DESCRIPTION" in ev else ""
         color = normalize_hex_color(ev["COLOR"][0]) if "COLOR" in ev else cal_color
 
         meeting_url = ""
@@ -583,7 +606,9 @@ def parse_ics(
             "allDay": start_info["allDay"],
             "color": color,
             "location": location,
+            "description": plain_text(desc),
             "meetingUrl": meeting_url,
+            "uid": ev["UID"][0].strip() if "UID" in ev else "",
             "source": "ics",
             "declined": bool(me) and any(
                 value.strip().lower() == me and params.get("PARTSTAT", "").upper() == "DECLINED"

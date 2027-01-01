@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Effects
 import "../../components"
 import QtQuick.Layouts
+import Quickshell
 import "controls"
 import "pages"
 
@@ -397,17 +398,26 @@ Item {
       }
     }
 
-    ColumnLayout {
+    Item {
+      id: pane
       Layout.fillWidth: true
       Layout.fillHeight: true
       Layout.topMargin: settingsView.contentTopPadding
       Layout.leftMargin: settingsView.contentSidePadding
       Layout.rightMargin: settingsView.contentSidePadding
-      spacing: 0
+      // scroller's layer is a texture: at a fractional scale it blurs the
+      // text unless it sits on whole physical pixels. The window's ratio, as
+      // Screen's is rounded up on Wayland.
+      readonly property real pixelRatio: QsWindow.window?.devicePixelRatio ?? 1
+      readonly property point origin: { paneWatcher.transform; return mapToItem(null, 0, 0) }
+      function snap(length) { return Math.round(length * pixelRatio) / pixelRatio }
+      TransformWatcher { id: paneWatcher; a: pane; b: pane.QsWindow.contentItem }
       Flickable {
         id: scroller
-        Layout.fillWidth: true
-        Layout.fillHeight: true
+        x: pane.snap(pane.origin.x) - pane.origin.x
+        y: pane.snap(pane.origin.y) - pane.origin.y
+        width: pane.snap(pane.width)
+        height: pane.snap(pane.height)
         // The last group ends as far over the bottom as the first sits
         // under the top.
         contentHeight: groups.implicitHeight + settingsView.contentTopPadding
@@ -423,6 +433,9 @@ Item {
         property real endFade: moreBelow ? 1 : 0
         Behavior on endFade { MotionAnimation { theme: settingsView.host.theme; pace: "fade"; curve: "fade" } }
         layer.enabled: (endFade > 0.01 || startFade > 0.01) && settingsView.active
+        // In physical pixels: left to itself, Qt rounds the size up before
+        // scaling it, a pixel too many.
+        layer.textureSize: Qt.size(Math.round(width * pane.pixelRatio), Math.round(height * pane.pixelRatio))
         layer.effect: MultiEffect {
           maskEnabled: true
           maskSource: endMask

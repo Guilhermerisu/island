@@ -43,18 +43,6 @@ ColumnLayout {
     return when + " · " + countText
   }
 
-  // A calendar's host ("calendar.google.com"), and its name: the feed's own,
-  // else its provider's, else that host.
-  function hostOf(url) { var m = String(url).match(/^[a-z]+:\/\/([^\/?#]+)/i); return m ? m[1] : url }
-  function nameOf(url) {
-    var info = (calendar.calendarInfo || {})["ics:" + url] || {}
-    // Outlook names every published feed just "Calendar".
-    if (info.name && info.name !== "Calendar") return info.name
-    var host = hostOf(url)
-    if (/google\.com$/i.test(host)) return "Google Calendar"
-    if (/outlook\.|office365\.|live\.com$/i.test(host)) return "Outlook"
-    return host
-  }
   // Its events not over yet.
   function upcomingCount(url) {
     var key = "ics:" + url
@@ -139,13 +127,13 @@ ColumnLayout {
         view: page.view
         icon: "󰃭"
         iconTint: isOn ? page.view.host.theme.system.red : page.view.host.theme.system.gray
-        label: page.nameOf(modelData)
-        keywords: page.hostOf(modelData)
+        label: page.calendar.nameOf(modelData)
+        keywords: page.calendar.hostOf(modelData)
         detail: confirming ? "Its link is forgotten; you'd paste it again to get it back."
-          : !isOn ? "Off · " + page.hostOf(modelData)
+          : !isOn ? "Off · " + page.calendar.hostOf(modelData)
           : error !== "" ? error
           : page.calendar.syncing && upcoming === 0 ? "Syncing…"
-          : upcoming + " upcoming event" + (upcoming === 1 ? "" : "s") + " · " + page.hostOf(modelData)
+          : upcoming + " upcoming event" + (upcoming === 1 ? "" : "s") + " · " + page.calendar.hostOf(modelData)
         detailDot: confirming || !isOn ? "transparent"
           : error !== "" ? page.view.host.theme.system.red
           : page.view.host.theme.system.green
