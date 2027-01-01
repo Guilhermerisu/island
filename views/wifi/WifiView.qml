@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import "../../components"
 import "../../services"
+import "../settings/controls"
 import Quickshell.Io
 import Quickshell.Networking
 
@@ -238,8 +239,8 @@ ColumnLayout {
 
   spacing: 8
 
-  // Header: back to the Control Center and the title. Wi-Fi itself turns on
-  // and off from the Control Center's tile.
+  // Header: back to the Control Center, the title, and Wi-Fi's switch (the
+  // Control Center's tile is Ethernet's while a cable is in).
   RowLayout {
     Layout.fillWidth: true
     Layout.preferredHeight: 28
@@ -266,6 +267,14 @@ ColumnLayout {
       font.weight: Font.DemiBold
     }
     Item { Layout.fillWidth: true }
+    SettingsSwitch {
+      visible: !!wf.device
+      enabled: Networking.wifiHardwareEnabled !== false
+      opacity: enabled ? 1 : 0.4
+      view: ({ host: wf.host, accent: wf.accent, switchOff: wf.host.theme.fill("stronger") })
+      checked: wf.powered
+      onToggled: function(on) { Networking.wifiEnabled = on }
+    }
   }
 
   // Nothing to list: drawn straight on the island, above the actions card.

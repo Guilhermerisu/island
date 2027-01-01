@@ -45,9 +45,9 @@ Item {
     case "volume": return Math.round(58 * scale)
     case "weather": return Math.round(58 * scale)
     case "network": {
-      var net = glanceBar.host.activities.netConnected
-      if (net && net.length > 0 && net[0].name) {
-        return Math.min(Math.round(95 * scale), Math.max(Math.round(50 * scale), Math.round((net[0].name.length * 7 + 22) * scale)))
+      var net = glanceBar.host.activities.netShown
+      if (net && net.name) {
+        return Math.min(Math.round(95 * scale), Math.max(Math.round(50 * scale), Math.round((net.name.length * 7 + 22) * scale)))
       }
       return Math.round(60 * scale)
     }
@@ -205,9 +205,9 @@ Item {
       implicitHeight: netRow.implicitHeight
       width: implicitWidth
       height: implicitHeight
-      readonly property var net: glanceBar.host.activities.netConnected
-      readonly property bool online: net && net.length > 0
-      readonly property bool wired: online && net[0].wired
+      readonly property var net: glanceBar.host.activities.netShown
+      readonly property bool online: !!net
+      readonly property bool wired: online && net.wired
 
       readonly property real containerWidth: netItem.parent && (netItem.parent === leftL1 || netItem.parent === leftL2)
         ? leftContainer.width : rightContainer.width
@@ -232,7 +232,7 @@ Item {
           anchors.verticalCenter: parent.verticalCenter
         }
         Text {
-          text: !netItem.online ? "Offline" : netItem.net[0].name || (netItem.wired ? "Ethernet" : "Wi-Fi")
+          text: !netItem.online ? "Offline" : netItem.net.name || (netItem.wired ? "Ethernet" : "Wi-Fi")
           color: glanceBar.host.theme.withAlpha(glanceBar.host.theme.text, 0.8)
           font.family: glanceBar.host.theme.textFontFamily
           font.pixelSize: glanceBar.host.theme.size.subheadline

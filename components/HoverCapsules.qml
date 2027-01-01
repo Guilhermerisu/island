@@ -114,7 +114,6 @@ Item {
   // --- System: Bluetooth and battery only where there are any ---
   readonly property bool showSystem: settings.capsuleSystem
   readonly property bool bluetoothOn: !!(controls.btAdapter && controls.btAdapter.enabled)
-  readonly property bool wired: !!(controls.wiredDevice && controls.wiredDevice.connected)
 
   // A black capsule that splits off the island like the iPhone's: it starts
   // tucked under the island's side, squashed, and springs out to its place
@@ -490,8 +489,8 @@ Item {
         onRightClicked: controls.toggleControl("bluetooth")
       }
       Glyph {
-        text: controls.wifiNetwork ? "󰤨" : capsules.wired ? "󰈀" : "󰤮"
-        on: !!controls.wifiNetwork || capsules.wired
+        text: controls.wiredActive ? "󰈀" : controls.wifiNetwork ? "󰤨" : "󰤮"
+        on: controls.wiredActive || !!controls.wifiNetwork
         onClicked: capsules.host.view = "wifi"
       }
       Glyph {

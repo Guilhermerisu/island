@@ -98,10 +98,8 @@ Item {
     for (var i = 0; i < nets.length; i++) if (nets[i] && nets[i].connected) return nets[i]
     return null
   }
-  // Ethernet takes the tile only while Wi-Fi is on no network (as in the
-  // capsules). With the Wi-Fi radio off the Wi-Fi tile stays: its badge is
-  // the only switch to turn Wi-Fi back on.
-  readonly property bool wiredActive: !!(wiredDevice && wiredDevice.connected) && !wifiNetwork && (!wifiDevice || Networking.wifiEnabled)
+  // A connected cable takes the tile whatever Wi-Fi does (as in the capsules).
+  readonly property bool wiredActive: !!(wiredDevice && wiredDevice.connected)
 
   // --- Audio ---
   readonly property var sink: Pipewire.defaultAudioSink
@@ -261,7 +259,12 @@ Item {
   function controlClickable(key) { return key !== "wifi" || !!wifiDevice }
   function toggleControl(key) {
     if (key === "microphoneMute") { toggleMicrophoneMute(); return }
-    if (key === "wifi" && wifiDevice) Networking.wifiEnabled = !Networking.wifiEnabled
+    if (key === "wifi" && wifiDevice) {
+      // The Ethernet tile doesn't show Wi-Fi's state, so its badge opens the
+      // Wi-Fi view, which has a switch.
+      if (wiredActive) host.view = "wifi"
+      else Networking.wifiEnabled = !Networking.wifiEnabled
+    }
     else if (key === "bluetooth" && btAdapter) setBluetooth(!btAdapter.enabled)
     else if (key === "focus" && notifications) notifications.setDoNotDisturb(!dnd)
     else if (key === "game") setGameMode(!gameMode)
